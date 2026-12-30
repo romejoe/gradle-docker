@@ -74,5 +74,5 @@ jobs:
       # Build with the committed wrapper and exercise the plugin in the target Gradle runtime.
       - name: Run TestKit consumer builds
         run: ./gradlew test -PtestGradleVersion=${{ matrix.gradle }} --stacktrace
-      - name: Compile against the target Gradle API
-        run: gradle compileKotlin compileTestKotlin -x verifyLocks --stacktrace
+      - name: Compile and validate plugins against the target Gradle API
+        run: gradle compileKotlin compileTestKotlin validatePlugins -x verifyLocks --stacktrace

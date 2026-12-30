@@ -28,6 +28,32 @@ The plugins are compatible with Gradle 8.14+ and Gradle 9.x and are compatible
 with the Gradle configuration cache. See the [roadmap](ROADMAP.md) for planned
 features and the [contribution guide](CONTRIBUTING.md) for build and test commands.
 
+Choosing a container engine
+---------------------------
+
+Docker is the default. In the 0.44.0 development version, each plugin reads
+the same Gradle property, `containerEngine`. Run and Compose work independently
+of the image plugin. Keep the same plugin IDs, task names and DSL blocks.
+
+```sh
+./gradlew docker
+./gradlew -PcontainerEngine=podman docker
+./gradlew -PcontainerEngine=podman dockerRunStatus
+```
+
+To persist the choice, add `containerEngine=podman` to `gradle.properties`.
+Use `-PcontainerEngine=docker` to override it for one invocation. The property
+accepts `docker`, `podman` or an absolute path to either executable, including
+Windows `.exe`, `.cmd` and `.bat` launchers. Pass the executable alone, without
+flags. Tasks such as `help` and `generateDockerCompose` need no running engine.
+
+**Podman is a preview in 0.44.0.** The plugins route commands to the selected
+CLI. Buildx settings require Docker. If you use a `Containerfile`, set
+`dockerfile = file("Containerfile")` explicitly. Push metadata still uses
+Docker's repository digest inspection. Automatic `Containerfile` discovery,
+native Podman push digests and live rootless testing are planned for
+[0.45.0](ROADMAP.md#0450--native-podman-support).
+
 Docker Plugin
 -------------
 
@@ -45,10 +71,9 @@ under `build/docker`. Set `contextDir` to build directly from an existing direct
 
 ### Building directly from the project directory
 
-The `contextDir` option is in development for 0.43.0. Use `contextDir = projectDir`
-to give Docker the same context as running `docker build .` from the Gradle
-project directory. This example assumes a Java project named
-`app` that produces an executable JAR.
+Use `contextDir = projectDir` to give Docker the same context as running
+`docker build .` from the Gradle project directory. This example assumes a
+Java project named `app` that produces an executable JAR.
 
 ```groovy
 // build.gradle
@@ -101,8 +126,8 @@ directory, so keep source files elsewhere.
 ### Limiting the direct context
 
 Review the files the builder can read before using a project or repository root.
-The plugin warns if it finds neither `.dockerignore` at the context root nor
-an ignore file specific to the selected Dockerfile. Docker uses the
+For Docker, the plugin warns if it finds neither `.dockerignore` at the
+context root nor an ignore file specific to the selected Dockerfile. Docker uses the
 [Dockerfile-specific file](https://docs.docker.com/build/concepts/context/#dockerignore-files)
 in preference to the root file. For the Java example above, put these patterns
 in `containers/Runtime.Dockerfile.dockerignore` to include only the required JAR.
@@ -119,7 +144,8 @@ Relative secret file paths resolve from the selected context directory in
 direct mode and from the staging directory otherwise. Docker does not use
 `.containerignore` to filter files. When sharing a context with Podman, keep its
 [preferred `.containerignore` file](https://docs.podman.io/en/latest/markdown/podman-build.1.html#containerignore-dockerignore)
-in sync with the Docker rules.
+in sync with the Docker rules. With Podman selected, the plugin checks for
+`.containerignore` or `.dockerignore` at the context root.
 
 ### Docker configuration parameters
 
@@ -292,7 +318,7 @@ dependencies {
 dockerCompose {
     // template 'my-template.yml'
     // dockerComposeFile 'my-docker-compose.yml'
-    // composeCommand 'docker compose'   // default: 'docker-compose'
+    // composeCommand = 'docker compose'
     templateTokens(['currentImageName': 'repository/current:1.0.0'])
 }
 ```
@@ -307,8 +333,10 @@ myservice:
 `generateDockerCompose` resolves `{{mygroup:myservice}}` to the version declared by
 the `docker` dependencies. It fails if the template contains tokens that cannot be
 resolved. The `dockerComposeUp`/`dockerComposeDown` tasks bring the services up
-(detached) and down. The compose CLI defaults to `docker-compose`; set
-`composeCommand 'docker compose'` for the Compose v2 plugin.
+(detached) and down. The default command is `docker-compose` for Docker and
+`podman compose` for Podman. An explicit `composeCommand` takes precedence
+over either default. Set `composeCommand = 'docker compose'` for Docker Compose
+v2. The plugin splits this setting on whitespace.
 
 > **Execution order:** `dockerComposeUp`/`dockerComposeDown` operate directly on
 > `dockerComposeFile` and are intentionally **not** wired to depend on

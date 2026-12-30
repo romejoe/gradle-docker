@@ -23,7 +23,12 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.logging.LogLevel
-import org.gradle.api.tasks.Exec
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.tasks.Input
+import org.gradle.process.ExecOperations
+import org.gradle.work.DisableCachingByDefault
+import javax.inject.Inject
 
 class DockerComposePlugin : Plugin<Project> {
     override fun apply(project: Project) {
@@ -62,41 +67,37 @@ class DockerComposePlugin : Plugin<Project> {
             t.dockerComposeFile.set(project.layout.file(project.provider { ext.dockerComposeFile }))
         }
 
-        val dockerComposeUp = project.tasks.register("dockerComposeUp", Exec::class.java) { t ->
-            t.group = "Docker"
-            t.description = "Executes docker-compose up"
-            // Route subprocess output through Gradle logging so it appears in build output/result.output
-            t.logging.captureStandardOutput(LogLevel.INFO)
-            t.logging.captureStandardError(LogLevel.ERROR)
-        }
-
-        val dockerComposeDown = project.tasks.register("dockerComposeDown", Exec::class.java) { t ->
-            t.group = "Docker"
-            t.description = "Executes docker-compose down"
-            t.logging.captureStandardOutput(LogLevel.INFO)
-            t.logging.captureStandardError(LogLevel.ERROR)
-        }
-
-        project.afterEvaluate {
-            val ext = project.extensions.findByType(DockerComposeExtension::class.java)!!
-
-            // Split the configured compose command (e.g. "docker-compose" or "docker compose"):
-            // first token is the executable, remaining tokens are leading args.
-            val composeTokens = ext.composeCommand.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-            require(composeTokens.isNotEmpty()) { "dockerCompose.composeCommand must not be blank." }
-            val executable = composeTokens.first()
-            val leadingArgs: List<Any> = composeTokens.drop(1)
-
-            // Configure the exec tasks now that the extension is fully evaluated
-            dockerComposeUp.get().let { up ->
-                up.executable(executable)
-                up.args(*(leadingArgs + listOf<Any>("-f", ext.dockerComposeFile, "up", "-d")).toTypedArray())
-            }
-
-            dockerComposeDown.get().let { down ->
-                down.executable(executable)
-                down.args(*(leadingArgs + listOf<Any>("-f", ext.dockerComposeFile, "down")).toTypedArray())
+        fun registerComposeTask(name: String, vararg args: String) {
+            val command = project.provider { ext.commandTokens() + listOf("-f", ext.dockerComposeFile.absolutePath) + args }
+            project.tasks.register(name, ComposeExec::class.java) { task ->
+                task.group = "Docker"
+                task.description = "Executes Compose ${args.first()}"
+                task.composeCommandLine.set(command)
+                task.logging.captureStandardOutput(LogLevel.INFO)
+                task.logging.captureStandardError(LogLevel.ERROR)
             }
         }
+
+        registerComposeTask("dockerComposeUp", "up", "-d")
+        registerComposeTask("dockerComposeDown", "down")
     }
+}
+
+/** Keep the DSL lazy even if another plugin realizes the Exec task before the Compose block. */
+@DisableCachingByDefault(because = "Compose changes live services")
+internal abstract class ComposeExec @Inject constructor(
+    operations: ExecOperations,
+    objects: ObjectFactory,
+) : ContainerExec(operations, objects) {
+    @get:Input abstract val composeCommandLine: ListProperty<String>
+
+    override fun getExecutable(): String = super.getExecutable() ?: composeCommandLine.get().first()
+
+    override fun getArgs(): List<String> {
+        val args = super.getArgs().orEmpty()
+        return if (super.getExecutable() == null) composeCommandLine.get().drop(1) + args else args
+    }
+
+    override fun getCommandLine(): List<String> =
+        listOf(executable) + args + argumentProviders.flatMap { it.asArguments() }
 }

@@ -32,8 +32,8 @@ import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
+import org.gradle.work.DisableCachingByDefault
 import java.io.ByteArrayOutputStream
-import java.io.File
 import javax.inject.Inject
 
 class DockerRunPlugin : Plugin<Project> {
@@ -44,28 +44,28 @@ class DockerRunPlugin : Plugin<Project> {
 
     override fun apply(project: Project) {
         val ext = project.extensions.create("dockerRun", DockerRunExtension::class.java)
-        // Wired lazily; the extension is read when each task executes (or when the configuration cache
-        // is stored), never eagerly during configuration of unrelated tasks like `help`/`tasks`.
+        // Task providers keep extension values lazy for unrelated tasks such as help.
         val containerName = project.provider { ext.name }
         val projectDir = project.layout.projectDirectory
 
-        val dockerRunStatus = project.tasks.register("dockerRunStatus", DockerRunStatusTask::class.java) { t ->
-            t.group = GROUP
+        fun <T : DockerContainerTask> register(name: String, type: Class<T>, configure: (T) -> Unit) =
+            project.tasks.register(name, type) { task ->
+                task.group = GROUP
+                task.containerName.set(containerName)
+                configure(task)
+            }
+
+        val dockerRunStatus = register("dockerRunStatus", DockerRunStatusTask::class.java) { t ->
             t.description = "Checks the run status of the container"
-            t.containerName.set(containerName)
         }
 
-        project.tasks.register("dockerNetworkModeStatus", DockerNetworkModeStatusTask::class.java) { t ->
-            t.group = GROUP
+        register("dockerNetworkModeStatus", DockerNetworkModeStatusTask::class.java) { t ->
             t.description = "Checks the network configuration of the container"
-            t.containerName.set(containerName)
             t.configuredNetwork.set(project.provider { ext.network })
         }
 
-        project.tasks.register("dockerRun", DockerRunTask::class.java) { t ->
-            t.group = GROUP
+        register("dockerRun", DockerRunTask::class.java) { t ->
             t.description = "Runs the specified container with port mappings"
-            t.containerName.set(containerName)
             t.image.set(project.provider { ext.image })
             t.network.set(project.provider { ext.network })
             t.ports.set(project.provider { ext.ports })
@@ -77,41 +77,47 @@ class DockerRunPlugin : Plugin<Project> {
             t.clean.set(project.provider { ext.clean })
             t.ignoreExitValue.set(project.provider { ext.ignoreExitValue })
             t.projectDirectory.set(projectDir)
-            // Reporting status after a (non-removed) container starts is always safe; a --rm/clean
-            // container is simply reported as stopped.
+            // An automatically removed container is reported as stopped.
             t.finalizedBy(dockerRunStatus)
         }
 
-        project.tasks.register("dockerStop", DockerContainerCommandTask::class.java) { t ->
-            t.group = GROUP
+        register("dockerStop", DockerContainerCommandTask::class.java) { t ->
             t.description = "Stops the named container if it is running"
-            t.containerName.set(containerName)
             t.dockerCommand.set("stop")
         }
 
-        project.tasks.register("dockerRemoveContainer", DockerContainerCommandTask::class.java) { t ->
-            t.group = GROUP
+        register("dockerRemoveContainer", DockerContainerCommandTask::class.java) { t ->
             t.description = "Removes the persistent container associated with the Docker Run tasks"
-            t.containerName.set(containerName)
             t.dockerCommand.set("rm")
         }
     }
 }
 
-private const val NAME_REQUIRED_MESSAGE = "dockerRun.name is required and must be non-empty."
-
-private fun requireNonBlank(value: String?, message: String): String =
-    value?.takeIf { it.isNotBlank() } ?: throw IllegalStateException(message)
-
-/**
- * Runs `docker run` for the configured container. The command line is assembled and volume mounts are
- * validated at execution time (not during configuration), and the task holds only serializable inputs,
- * so it is both configuration-cache safe and free of configuration-time side effects.
- */
-abstract class DockerRunTask @Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {
-
+@DisableCachingByDefault(because = "Container commands depend on the current engine state")
+abstract class DockerContainerTask(@get:Internal protected val operations: ExecOperations) : DefaultTask() {
+    @get:Input abstract val containerEngine: Property<String>
     @get:Input @get:Optional abstract val containerName: Property<String>
 
+    init {
+        // Also cover builds that register an additional Run task directly.
+        containerEngine.convention(project.providers.containerEngine())
+    }
+
+    protected fun requiredName(): String =
+        containerName.orNull?.takeIf { it.isNotBlank() }
+            ?: error("dockerRun.name is required and must be non-empty.")
+
+    internal fun engine(): ContainerEngine = ContainerEngine.parse(containerEngine.get())
+
+    protected fun inspect(name: String, format: String): String? {
+        val result = operations.captureCommand(engine().command("inspect", "--format=$format", name))
+        return inspectValue(result, name)
+    }
+}
+
+/** Resolve mounts and assemble arguments only when this task runs. */
+@DisableCachingByDefault(because = "Starts a container in the selected engine")
+abstract class DockerRunTask @Inject constructor(execOperations: ExecOperations) : DockerContainerTask(execOperations) {
     @get:Input @get:Optional abstract val image: Property<String>
 
     @get:Input @get:Optional abstract val network: Property<String>
@@ -136,110 +142,65 @@ abstract class DockerRunTask @Inject constructor(private val execOperations: Exe
 
     @TaskAction
     fun run() {
-        val name = requireNonBlank(containerName.orNull, NAME_REQUIRED_MESSAGE)
-        val img = requireNonBlank(image.orNull, "dockerRun.image is required and must be non-empty.")
-
-        val args = mutableListOf("docker", "run")
-        if (daemonize.get()) args.add("-d")
-        if (clean.get()) args.add("--rm")
-        network.orNull?.let { args.addAll(listOf("--network", it)) }
-        ports.get().forEach { args.addAll(listOf("-p", it)) }
-        volumes.get().forEach { (host, container) ->
-            val hostFile = File(host).let { if (it.isAbsolute) it else projectDirectory.get().asFile.resolve(host) }
-            check(hostFile.exists()) {
-                "Local folder $hostFile doesn't exist. Mounted volume will not be visible to container."
-            }
-            args.addAll(listOf("-v", "${hostFile.absolutePath}:$container"))
-        }
-        envVars.get().forEach { (k, v) -> args.addAll(listOf("-e", "$k=$v")) }
-        args.addAll(listOf("--name", name))
-        if (arguments.get().isNotEmpty()) args.addAll(arguments.get())
-        args.add(img)
-        if (command.get().isNotEmpty()) args.addAll(command.get())
-
+        val options = RunOptions(
+            name = requiredName(),
+            image = image.orNull?.takeIf { it.isNotBlank() } ?: error("dockerRun.image is required and must be non-empty."),
+            daemonize = daemonize.get(),
+            clean = clean.get(),
+            network = network.orNull,
+            ports = ports.get(),
+            volumes = volumes.get(),
+            envVars = envVars.get(),
+            arguments = arguments.get(),
+            command = command.get(),
+        )
+        val args = options.commandLine(engine(), projectDirectory.get().asFile)
         val output = ByteArrayOutputStream()
-        execOperations.exec { spec ->
-            spec.commandLine(args)
-            spec.isIgnoreExitValue = ignoreExitValue.get()
+        val result = operations.runCommand(args, ignoreExitValue = true) { spec ->
             spec.standardOutput = output
             spec.errorOutput = output
         }
         val text = output.toString().trim()
         if (text.isNotEmpty()) logger.lifecycle(text)
+        if (!ignoreExitValue.get()) result.assertNormalExitValue()
     }
 }
 
-/** Runs a simple `docker <command> <container>` (e.g. stop/rm), ignoring the exit value. */
+/** Keep stop and removal idempotent when the container is already gone. */
+@DisableCachingByDefault(because = "Changes a container in the selected engine")
 abstract class DockerContainerCommandTask @Inject constructor(
-    private val execOperations: ExecOperations,
-) : DefaultTask() {
-
-    @get:Input @get:Optional abstract val containerName: Property<String>
-
+    execOperations: ExecOperations,
+) : DockerContainerTask(execOperations) {
     @get:Input abstract val dockerCommand: Property<String>
 
     @TaskAction
     fun run() {
-        val name = requireNonBlank(containerName.orNull, NAME_REQUIRED_MESSAGE)
-        execOperations.exec { spec ->
-            spec.commandLine("docker", dockerCommand.get(), name)
-            spec.isIgnoreExitValue = true
-        }
+        operations.runCommand(engine().command(dockerCommand.get(), requiredName()), ignoreExitValue = true)
     }
 }
 
-/**
- * Reports whether the configured container is running. Implemented as a custom task (rather than an
- * Exec task that captures a shared output stream) so it stays compatible with the configuration cache.
- */
-abstract class DockerRunStatusTask @Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {
-
-    @get:Input @get:Optional abstract val containerName: Property<String>
-
+@DisableCachingByDefault(because = "Queries the current container state")
+abstract class DockerRunStatusTask @Inject constructor(
+    execOperations: ExecOperations,
+) : DockerContainerTask(execOperations) {
     @TaskAction
     fun check() {
-        val name = requireNonBlank(containerName.orNull, NAME_REQUIRED_MESSAGE)
-        val output = ByteArrayOutputStream()
-        execOperations.exec { spec ->
-            spec.commandLine("docker", "inspect", "--format={{.State.Running}}", name)
-            spec.isIgnoreExitValue = true
-            spec.standardOutput = output
-            spec.errorOutput = ByteArrayOutputStream()
-        }
-        val running = output.toString().trim() == "true"
-        logger.lifecycle("Docker container '$name' is ${if (running) "RUNNING" else "STOPPED"}.")
+        val name = requiredName()
+        val status = runningStatus(inspect(name, "{{.State.Running}}"))
+        logger.lifecycle("${engine().displayName} container '$name' is $status.")
     }
 }
 
-/** Reports the network mode the configured container is running with. Configuration-cache safe. */
+@DisableCachingByDefault(because = "Queries the current network configuration")
 abstract class DockerNetworkModeStatusTask @Inject constructor(
-    private val execOperations: ExecOperations,
-) : DefaultTask() {
-
-    @get:Input @get:Optional abstract val containerName: Property<String>
-
+    execOperations: ExecOperations,
+) : DockerContainerTask(execOperations) {
     @get:Input @get:Optional abstract val configuredNetwork: Property<String>
 
     @TaskAction
     fun check() {
-        val name = requireNonBlank(containerName.orNull, NAME_REQUIRED_MESSAGE)
-        val output = ByteArrayOutputStream()
-        execOperations.exec { spec ->
-            spec.commandLine("docker", "inspect", "--format={{.HostConfig.NetworkMode}}", name)
-            spec.isIgnoreExitValue = true
-            spec.standardOutput = output
-            spec.errorOutput = ByteArrayOutputStream()
-        }
-        val mode = output.toString().trim()
-        val configured = configuredNetwork.orNull
-        val message = when {
-            mode == "default" ->
-                "Docker container '$name' has default network configuration (bridge)."
-            mode == configured ->
-                "Docker container '$name' is configured to run with '$configured' network mode."
-            else ->
-                "Docker container '$name' runs with '$mode' network mode instead of the configured '$configured'."
-        }
-        logger.lifecycle(message)
+        val name = requiredName()
+        val mode = inspect(name, "{{.HostConfig.NetworkMode}}")
+        logger.lifecycle("${engine().displayName} container '$name' ${networkStatus(mode, configuredNetwork.orNull)}")
     }
 }

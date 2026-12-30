@@ -207,7 +207,9 @@ class DirectBuildContextTests : AbstractPluginTest() {
             """.trimIndent(),
         )
         val result = gradleRunner("dockerPushRc").buildAndFail()
-        assertTrue(result.output.contains("Docker metadata output must be a regular file"), result.output)
+        assertTrue(result.output.contains("imageMetadata"), result.output)
+        assertTrue(result.output.contains("metadata-Rc.json"), result.output)
+        assertTrue(result.output.contains("is not a file"), result.output)
         assertEquals("source", sentinel.readText())
     }
 

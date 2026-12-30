@@ -26,6 +26,7 @@ wrapper no longer downloads JDKs. On Windows, use `.\gradlew.bat`.
 | --- | --- |
 | `./gradlew build` | Compile, package, verify dependency locks, validate the plugins and run the engine-free suite |
 | `./gradlew test` | Unit and TestKit coverage for Groovy and Kotlin builds, including configuration-cache reuse |
+| `./gradlew test --tests '*ContainerEngineTests' --tests '*EngineExecutionTests'` | Engine selection and recorded CLI arguments across all three plugins |
 | `./gradlew test -PtestGradleVersion=9.5.1` | Run TestKit consumer builds with a chosen Gradle version |
 | `./gradlew dockerTest` | Run the live integration suite, including a push to a disposable registry |
 
@@ -37,8 +38,10 @@ using host networking. The tests create uniquely named resources and clean
 them up after each test. No external push credentials are needed.
 
 Include tests for every new feature or fix. Add engine-free tests to
-`AbstractPluginTest` subclasses. Use
-`AbstractDockerTest` for tests that need Docker so that JUnit selects them
+`AbstractPluginTest` subclasses. For changes to CLI arguments, use the
+recording executable in `EngineExecutionTests` to check argument boundaries,
+working directories and exit handling without installing Docker or Podman.
+Use `AbstractDockerTest` for tests that need Docker so that JUnit selects them
 only for `dockerTest`. Missing engine support must fail that job, including
 when `CI=true`.
 
