@@ -22,22 +22,27 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 class DockerPushIntegrationTests : AbstractDockerTest() {
-    @Test
-    fun `push warns about the implicit version and records the published digest on cache reuse`() {
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `push warns about the implicit version and records the published digest on cache reuse`(direct: Boolean) {
         val registry = startRegistry()
         val repository = "$registry/$testId"
         val source = image("$repository:rc")
         val destination = image("$repository:unspecified")
-        file("Dockerfile").writeText("FROM scratch\nCOPY payload /payload\n")
-        file("payload").writeText(testId)
+        val context = if (direct) directory("image source") else projectDir
+        val inputs = if (direct) "contextDir = file('image source')" else "files 'payload'"
+        file("Dockerfile", context).writeText("FROM scratch\nCOPY payload /payload\n")
+        file("payload", context).writeText(testId)
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
             docker {
                 imageName = '$source'
-                files 'payload'
+                $inputs
             }
             """.trimIndent(),
         )
@@ -46,6 +51,11 @@ class DockerPushIntegrationTests : AbstractDockerTest() {
             val result = gradleRunner("dockerPush", "--configuration-cache", "--configuration-cache-problems=fail").build()
             assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPushUnspecified")?.outcome)
             assertTrue(result.output.contains("Pushing '$destination' because project.version is unset"), result.output)
+            if (direct) {
+                assertNull(result.task(":dockerPrepare"))
+                assertNull(result.task(":dockerClean"))
+                assertEquals(setOf("Dockerfile", "payload"), context.list()!!.toSet())
+            }
             if (attempt == 1) assertTrue(result.output.contains("Configuration cache entry reused"), result.output)
 
             val digest = manifestDigest(registry, "unspecified")
@@ -80,6 +90,55 @@ class DockerPushIntegrationTests : AbstractDockerTest() {
         assertEquals(manifestDigest(registry, "rc"), readMetadata("Rc")["containerimage.digest"])
         val published = docker("exec", testId, "wget", "-qO-", "http://$registry/v2/$testId/tags/list")
         assertEquals(listOf("rc"), (JsonSlurper().parseText(published) as Map<*, *>)["tags"])
+    }
+
+    @Test
+    fun `direct Buildx push uses a root context and a subproject jar without staging`() {
+        val registry = startRegistry()
+        val repository = "$registry/$testId"
+        image("$repository:rc")
+        file("settings.gradle").writeText("include 'app'")
+        file("app/src/main/resources/data.txt").writeText(testId)
+        file("app/containers/Runtime").writeText("FROM scratch\nCOPY app/build/libs/app-1.2.3.jar /app.jar\n")
+        file("app/build.gradle").writeText(
+            """
+            plugins {
+                id 'java'
+                id 'com.corevaultsolutions.docker'
+            }
+            version = '1.2.3'
+            docker {
+                imageName = '$repository:local'
+                tags = ['rc']
+                contextDir = rootProject.projectDir
+                dockerfile = file('containers/Runtime')
+                dependsOn tasks.jar
+                buildx = true
+                load = true
+            }
+            """.trimIndent(),
+        )
+
+        // The Java plugin needs the Gradle daemon's module access to cache the Java toolchain.
+        val runner = gradleRunner(":app:dockerPushRc", "--configuration-cache", "--configuration-cache-problems=fail")
+            .withDebug(false)
+        val result = runner.build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":app:jar")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":app:dockerPushRc")?.outcome)
+        assertNull(result.task(":app:docker"))
+        assertNull(result.task(":app:dockerPrepare"))
+        assertNull(result.task(":app:dockerClean"))
+        assertNull(result.task(":app:dockerPush1.2.3"))
+        assertTrue(result.output.contains("No .dockerignore found for direct Docker context"), result.output)
+        val repeated = runner.build()
+        assertTrue(repeated.output.contains("Configuration cache entry reused"), repeated.output)
+        assertEquals(TaskOutcome.SUCCESS, repeated.task(":app:dockerPushRc")?.outcome)
+        val metadata = JsonSlurper().parse(file("app/build/docker/metadata-Rc.json")) as Map<*, *>
+        assertEquals(manifestDigest(registry, "rc"), metadata["containerimage.digest"])
+        assertFalse(projectDir.resolve("metadata-Rc.json").exists())
+        assertFalse(projectDir.resolve("app/metadata-Rc.json").exists())
+        assertFalse(projectDir.resolve("build/docker").exists())
+        assertEquals(listOf("metadata-Rc.json"), projectDir.resolve("app/build/docker").list()!!.toList())
     }
 
     private fun readMetadata(taskSuffix: String): Map<*, *> =

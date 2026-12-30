@@ -23,17 +23,18 @@ import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.Task
-import org.gradle.api.file.Directory
 import org.gradle.api.internal.attributes.AttributesFactory
 import org.gradle.api.logging.LogLevel
 import org.gradle.api.model.ObjectFactory
-import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Copy
 import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.bundling.Zip
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.util.regex.Pattern
 import javax.inject.Inject
 
@@ -50,14 +51,18 @@ class CoreVaultDockerPlugin @Inject constructor(
         val dockerfileZip: TaskProvider<Zip>,
     )
 
-    private data class TagRegistrationContext(
+    private class BuildConfiguration(
         val project: Project,
         val ext: DockerExtension,
         val tasks: DockerTaskProviders,
-        val dockerDirProvider: Provider<Directory>,
-        val dockerDependencies: Set<Task>,
-        val imageName: String,
-    )
+    ) {
+        val imageName = ext.imageName!!
+        val dockerDependencies = ext.getDependencies()
+        val outputDir = project.layout.buildDirectory.dir("docker").get().asFile
+        val directDir = ext.contextDir
+        val workingDir = directDir ?: outputDir
+        val dockerfile = checkNotNull(ext.resolvedDockerfile)
+    }
 
     override fun apply(project: Project) {
         val ext = project.extensions.create("docker", DockerExtension::class.java, project)
@@ -85,13 +90,11 @@ class CoreVaultDockerPlugin @Inject constructor(
         val prepare = project.tasks.register("dockerPrepare", Copy::class.java) { t ->
             t.group = "Docker"
             t.description = "Prepares Docker build directory."
-            t.dependsOn(clean)
         }
 
         val execBuild = project.tasks.register("docker", Exec::class.java) { t ->
             t.group = "Docker"
             t.description = "Builds Docker image."
-            t.dependsOn(prepare)
         }
 
         val tag = project.tasks.register("dockerTag") { t ->
@@ -148,15 +151,17 @@ class CoreVaultDockerPlugin @Inject constructor(
         tasks: DockerTaskProviders,
     ) {
         ext.resolvePathsAndValidate()
-        val dockerDirProvider = project.layout.buildDirectory.dir("docker")
-        val dockerDependencies = ext.getDependencies()
-
-        configureCleanTask(tasks.clean, dockerDirProvider)
-        configurePrepareTask(tasks.prepare, ext, dockerDirProvider)
-        configureExecBuildTask(tasks.execBuild, ext, dockerDirProvider, dockerDependencies)
-        registerTagAndPushTasks(project, ext, tasks, dockerDirProvider, dockerDependencies)
+        val context = BuildConfiguration(project, ext, tasks)
+        configureStaging(context)
+        val build = tasks.execBuild.get()
+        configureImageBuild(build, context)
+        build.logging.captureStandardOutput(LogLevel.INFO)
+        build.logging.captureStandardError(LogLevel.ERROR)
+        resolveTags(ext, context.imageName).forEach { (taskName, tagInfo) ->
+            registerTagAndPushTask(context, taskName, tagInfo)
+        }
         tasks.dockerfileZip.configure { archive ->
-            archive.from(ext.resolvedDockerfile)
+            archive.from(context.dockerfile)
             // Standalone container projects may have no Base plugin to supply archive defaults.
             if (!project.pluginManager.hasPlugin("base")) {
                 archive.destinationDirectory.convention(project.layout.buildDirectory.dir("distributions"))
@@ -168,62 +173,65 @@ class CoreVaultDockerPlugin @Inject constructor(
         }
     }
 
-    private fun configureCleanTask(
-        clean: TaskProvider<Delete>,
-        dockerDirProvider: Provider<Directory>,
-    ) {
-        clean.get().setDelete(dockerDirProvider)
-    }
-
-    private fun configurePrepareTask(
-        prepare: TaskProvider<Copy>,
-        ext: DockerExtension,
-        dockerDirProvider: Provider<Directory>,
-    ) {
-        val prepareTask = prepare.get()
-        prepareTask.with(ext.copySpec)
-        val dockerfileName = ext.resolvedDockerfile!!.name
-        prepareTask.from(ext.resolvedDockerfile).rename { fileName: String ->
-            fileName.replace(dockerfileName, "Dockerfile")
+    private fun configureStaging(context: BuildConfiguration) {
+        val tasks = context.tasks
+        val direct = context.directDir
+        if (direct != null) {
+            // A later staged build may delete the entire output directory, including nested contexts.
+            check(!isStagingPath(direct, context.outputDir)) {
+                "docker.contextDir must be outside the plugin's staging directory (${context.outputDir})."
+            }
+            // Leave both tasks without a target, even when explicitly requested.
+            tasks.clean.configure { it.enabled = false }
+            tasks.prepare.configure { it.enabled = false }
+            return
         }
-        prepareTask.into(dockerDirProvider.get())
+
+        tasks.clean.configure { it.setDelete(context.outputDir) }
+        tasks.prepare.configure { prepare ->
+            prepare.dependsOn(tasks.clean)
+            prepare.with(context.ext.copySpec)
+            val dockerfileName = context.dockerfile.name
+            prepare.from(context.dockerfile).rename { name: String -> name.replace(dockerfileName, "Dockerfile") }
+            prepare.into(context.outputDir)
+        }
     }
 
-    private fun configureExecBuildTask(
-        execBuild: TaskProvider<Exec>,
-        ext: DockerExtension,
-        dockerDirProvider: Provider<Directory>,
-        dockerDependencies: Set<Task>,
-    ) {
-        val execTask = execBuild.get()
-        execTask.setWorkingDir(dockerDirProvider.get())
-        // Resolve the command line at configuration time (not in a doFirst). The task then holds
-        // only serializable state, keeping it compatible with the Gradle configuration cache.
-        execTask.commandLine(buildCommandLine(ext))
-        execTask.dependsOn(dockerDependencies)
-        execTask.logging.captureStandardOutput(LogLevel.INFO)
-        execTask.logging.captureStandardError(LogLevel.ERROR)
+    private fun isStagingPath(source: File, output: File): Boolean {
+        if (source.toPath().startsWith(output.toPath())) return true
+        // File.canonicalFile does not resolve Windows junctions. A fresh build has no staging directory yet.
+        val realOutput = try {
+            output.toPath().toRealPath()
+        } catch (_: NoSuchFileException) {
+            return false
+        }
+        return source.toPath().toRealPath().startsWith(realOutput)
     }
 
-    private fun registerTagAndPushTasks(
-        project: Project,
-        ext: DockerExtension,
-        tasks: DockerTaskProviders,
-        dockerDirProvider: Provider<Directory>,
-        dockerDependencies: Set<Task>,
+    private fun configureImageBuild(
+        task: Exec,
+        context: BuildConfiguration,
+        imageName: String = context.imageName,
+        metadataFile: File? = null,
     ) {
-        val imageName = ext.imageName!!
-        val context = TagRegistrationContext(
-            project = project,
-            ext = ext,
-            tasks = tasks,
-            dockerDirProvider = dockerDirProvider,
-            dockerDependencies = dockerDependencies,
-            imageName = imageName,
-        )
-        val tags = resolveTags(ext, imageName)
-        tags.forEach { (taskName, tagInfo) ->
-            registerTagAndPushTask(context, taskName, tagInfo)
+        task.setWorkingDir(context.workingDir)
+        task.commandLine(buildCommandLine(context, imageName, metadataFile))
+        task.dependsOn(context.dockerDependencies)
+        val direct = context.directDir
+        if (direct == null) {
+            task.dependsOn(context.tasks.prepare)
+        } else {
+            val dockerfile = context.dockerfile
+            // Check after producers run, including on configuration-cache reuse.
+            task.doFirst {
+                val specific = dockerfile.resolveSibling("${dockerfile.name}.dockerignore")
+                if (!specific.isFile && !direct.resolve(".dockerignore").isFile) {
+                    it.logger.warn(
+                        "No .dockerignore found for direct Docker context '$direct'. " +
+                            "Exclude secrets, Git history, caches and build/docker outputs from the build context.",
+                    )
+                }
+            }
         }
     }
 
@@ -249,7 +257,7 @@ class CoreVaultDockerPlugin @Inject constructor(
     }
 
     private fun registerTagAndPushTask(
-        context: TagRegistrationContext,
+        context: BuildConfiguration,
         taskName: String,
         tagInfo: Pair<String, String>,
     ) {
@@ -273,7 +281,7 @@ class CoreVaultDockerPlugin @Inject constructor(
     }
 
     private fun registerTagTask(
-        context: TagRegistrationContext,
+        context: BuildConfiguration,
         taskName: String,
         displayName: String,
         finalTag: String,
@@ -281,13 +289,13 @@ class CoreVaultDockerPlugin @Inject constructor(
         context.project.tasks.register("dockerTag$taskName", Exec::class.java) { t ->
             t.group = "Docker"
             t.description = "Tags Docker image with tag '$displayName'"
-            t.setWorkingDir(context.dockerDirProvider.get())
+            t.setWorkingDir(context.workingDir)
             t.commandLine("docker", "tag", context.imageName, finalTag)
             t.dependsOn(context.tasks.execBuild)
         }
 
     private fun registerPushTask(
-        context: TagRegistrationContext,
+        context: BuildConfiguration,
         tagSubTask: TaskProvider<Exec>,
         taskName: String,
         displayName: String,
@@ -296,11 +304,8 @@ class CoreVaultDockerPlugin @Inject constructor(
         context.project.tasks.register("dockerPush$taskName", Exec::class.java) { task ->
             task.group = "Docker"
             task.description = "Pushes the Docker image with tag '$displayName'"
-            task.setWorkingDir(context.dockerDirProvider.get())
-            val metadataFile = context.dockerDirProvider.get().file("metadata-$taskName.json").asFile
+            val metadataFile = context.outputDir.resolve("metadata-$taskName.json")
             val ext = context.ext
-            val prepare = context.tasks.prepare
-            val dockerDependencies = context.dockerDependencies
 
             // The version tag is historically included even when the project has no version.
             // Warn only when that implicit push executes, including on configuration-cache reuse.
@@ -317,32 +322,16 @@ class CoreVaultDockerPlugin @Inject constructor(
                 }
             }
 
+            if (context.directDir != null) {
+                task.doFirst { prepareMetadataFile(metadataFile) }
+            }
             if (ext.buildx) {
-                configureBuildxPushTask(task, ext, prepare, dockerDependencies, finalTag, metadataFile.name)
+                configureImageBuild(task, context, finalTag, metadataFile)
             } else {
+                task.setWorkingDir(context.workingDir)
                 configureClassicPushTask(task, tagSubTask, finalTag, metadataFile)
             }
         }
-
-    private fun configureBuildxPushTask(
-        task: Exec,
-        ext: DockerExtension,
-        prepare: TaskProvider<Copy>,
-        dockerDependencies: Set<Task>,
-        finalTag: String,
-        metadataFileName: String,
-    ) {
-        task.commandLine(
-            buildCommandLine(
-                ext,
-                imageName = finalTag,
-                extraArgs = listOf("--metadata-file", metadataFileName),
-                forceBuildxPush = true,
-            ),
-        )
-        task.dependsOn(prepare)
-        task.dependsOn(dockerDependencies)
-    }
 
     private fun configureClassicPushTask(
         task: Exec,
@@ -380,12 +369,24 @@ class CoreVaultDockerPlugin @Inject constructor(
     companion object {
         private val LABEL_KEY_PATTERN: Pattern = Pattern.compile("^[a-z0-9.-]+$")
 
+        private fun prepareMetadataFile(file: File) {
+            // Direct builds keep previous outputs. Do not follow a link from an old output into the source tree.
+            val path = file.toPath()
+            val directory = Files.createDirectories(path.parent)
+            check(directory.toRealPath() == directory.parent.toRealPath().resolve(directory.fileName)) {
+                "Docker metadata directory must not redirect to another directory: $directory"
+            }
+            check(!Files.exists(path, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                "Docker metadata output must be a regular file: $file"
+            }
+        }
+
         private fun buildCommandLine(
-            ext: DockerExtension,
-            imageName: String? = ext.imageName,
-            extraArgs: List<String> = emptyList(),
-            forceBuildxPush: Boolean = false,
+            context: BuildConfiguration,
+            imageName: String,
+            metadataFile: File?,
         ): List<String> {
+            val ext = context.ext
             if ((ext.sbom || ext.provenanceMode != null) && !ext.buildx) {
                 throw GradleException(
                     "SBOM and provenance attestations require buildx to be enabled. Set buildx = true in docker { }.",
@@ -393,7 +394,7 @@ class CoreVaultDockerPlugin @Inject constructor(
             }
             val cmdList = mutableListOf("docker")
             if (ext.buildx) {
-                appendBuildxArgs(cmdList, ext, forceBuildxPush)
+                appendBuildxArgs(cmdList, ext, forceBuildxPush = metadataFile != null)
             } else {
                 cmdList.add("build")
             }
@@ -408,9 +409,17 @@ class CoreVaultDockerPlugin @Inject constructor(
             }
             appendLabelArgs(cmdList, ext)
             if (ext.pull) cmdList.add("--pull")
-            imageName?.let { cmdList.addAll(listOf("-t", it)) }
-            cmdList.addAll(extraArgs)
-            cmdList.add(".")
+            cmdList.addAll(listOf("-t", imageName))
+            val direct = context.directDir
+            if (metadataFile != null) {
+                val path = if (direct == null) metadataFile.name else metadataFile.absolutePath
+                cmdList.addAll(listOf("--metadata-file", path))
+            }
+            if (direct == null) {
+                cmdList.add(".")
+            } else {
+                cmdList.addAll(listOf("-f", context.dockerfile.absolutePath, direct.absolutePath))
+            }
             return cmdList
         }
 

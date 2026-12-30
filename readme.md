@@ -39,18 +39,99 @@ plugins {
 }
 ````
 
-Set the image name, and then optionally specify a Dockerfile, any task
-dependencies and file resources required for the Docker build. This plugin will
-automatically include outputs of task dependencies in the Docker build context.
+Set `imageName` and choose how Docker gets its build context. By default the
+plugin stages the Dockerfile and any inputs selected with `files` or `copySpec`
+under `build/docker`. Set `contextDir` to build directly from an existing directory.
 
-**Docker Configuration Parameters**
+### Building directly from the project directory
+
+The `contextDir` option is in development for 0.43.0. Use `contextDir = projectDir`
+to give Docker the same context as running `docker build .` from the Gradle
+project directory. This example assumes a Java project named
+`app` that produces an executable JAR.
+
+```groovy
+// build.gradle
+version = '1.2.3'
+docker {
+    imageName = "registry.example.com/team/app:${project.version}"
+    contextDir = projectDir
+    dockerfile = file('containers/Runtime.Dockerfile')
+    dependsOn tasks.jar
+}
+```
+
+```dockerfile
+# containers/Runtime.Dockerfile
+FROM eclipse-temurin:17-jre
+COPY build/libs/app-1.2.3.jar /app.jar
+ENTRYPOINT ["java", "-jar", "/app.jar"]
+```
+
+`./gradlew docker` runs `jar` first. Docker reads the JAR from its original path.
+[`COPY` and `ADD` sources](https://docs.docker.com/reference/dockerfile/#copy)
+are relative to the context root, even when the Dockerfile lives elsewhere.
+When migrating from staging, remove `files` and `copySpec`, declare producer
+tasks with `dependsOn` and update those paths. Combining the two modes is an error.
+
+In Kotlin, select a directory with its own `Dockerfile` using `file(...)`.
+
+```kotlin
+// build.gradle.kts
+docker {
+    imageName = "registry.example.com/team/app:local"
+    contextDir = file("containers/app")
+}
+```
+
+| Setting | Directory Docker reads |
+| --- | --- |
+| Omit `contextDir` | Staged files under the project's `build/docker` |
+| `contextDir = projectDir` | The project applying the plugin, independent of the shell or IDE launch directory |
+| `contextDir = rootProject.projectDir` | The whole Gradle build, including sibling projects |
+| `contextDir = file('containers/app')` | An existing directory relative to the applying project |
+
+In direct mode, `dockerPrepare` and `dockerClean` are skipped even if requested
+explicitly. Keep the context outside the plugin's reserved `build/docker`
+directory. The project root may contain that directory. Classic and Buildx pushes
+write `metadata-<taskName>.json` under the applying project's `build/docker`,
+respecting a custom Gradle build directory. A later staged build clears this
+directory, so keep source files elsewhere.
+
+### Limiting the direct context
+
+Review the files the builder can read before using a project or repository root.
+The plugin warns if it finds neither `.dockerignore` at the context root nor
+an ignore file specific to the selected Dockerfile. Docker uses the
+[Dockerfile-specific file](https://docs.docker.com/build/concepts/context/#dockerignore-files)
+in preference to the root file. For the Java example above, put these patterns
+in `containers/Runtime.Dockerfile.dockerignore` to include only the required JAR.
+
+```text
+**
+!build/libs/app-1.2.3.jar
+```
+
+This excludes Git history, Gradle caches, credentials and plugin metadata.
+Keep secrets outside the context or exclude them from it, even when using
+[`--secret`](https://docs.docker.com/reference/cli/docker/buildx/build/#secret).
+Relative secret file paths resolve from the selected context directory in
+direct mode and from the staging directory otherwise. Docker does not use
+`.containerignore` to filter files. When sharing a context with Podman, keep its
+[preferred `.containerignore` file](https://docs.podman.io/en/latest/markdown/podman-build.1.html#containerignore-dockerignore)
+in sync with the Docker rules.
+
+### Docker configuration parameters
+
 - `imageName` the name to use for this image, may include a tag (**required**).
 - `tags` (optional) a set of tags to create; defaults to the empty set. A tag for
   the project version (`project.version`) is always created in addition to these.
 - `tag` (optional) a tag to create under a specified task name: `tag 'taskName', 'value'`.
-- `dockerfile` (optional) the dockerfile to use for building the image; defaults to
-  `project.file('Dockerfile')` and must be a `File`.
-- `files` (optional) an argument list of files to be included in the Docker build context,
+- `contextDir` (optional) a `File` pointing to an existing directory. Omit it to stage inputs.
+- `dockerfile` (optional) a `File` selecting the Dockerfile. Defaults to `Dockerfile` in
+  the context root in direct mode and in the project directory in staged mode.
+- `dependsOn` (optional) tasks to run before building, including Buildx pushes.
+- `files` (staged mode only) an argument list of files to be included in the Docker build context,
   evaluated per `Project#files`. For example, `files tasks.distTar.outputs` adds the TAR/TGZ
   file produced by the `distTar` task, and `files tasks.distTar.outputs, 'my-file.txt'` adds the
   archive in addition to file `my-file.txt`. The files are collected in a Gradle CopySpec that may
@@ -284,9 +365,8 @@ Tasks
    * `dockerPush`: push all generated tags, including the project version
    * `dockerPush<tag>`: push the `<tag>` docker image to a docker repository
    * `dockerTagsPush`: push all tagged docker images to a docker repository
-   * `dockerPrepare`: prepare to build a docker image by copying dependent task
-     outputs, referenced files, and `dockerfile` into a temporary directory
-   * `dockerClean`: remove the temporary directory associated with the docker build
+   * `dockerPrepare`: copy selected inputs and the Dockerfile to the staging directory (staged mode only)
+   * `dockerClean`: remove the staging directory (staged mode only)
    * `dockerfileZip`: build a ZIP file containing the configured Dockerfile
  * **Docker Compose**
    * `generateDockerCompose`: populate a docker-compose template with image versions
