@@ -26,8 +26,6 @@ import org.gradle.api.Task
 import org.gradle.api.file.Directory
 import org.gradle.api.internal.attributes.AttributesFactory
 import org.gradle.api.logging.LogLevel
-import org.gradle.api.logging.Logger
-import org.gradle.api.logging.Logging
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Copy
@@ -157,7 +155,17 @@ class CoreVaultDockerPlugin @Inject constructor(
         configurePrepareTask(tasks.prepare, ext, dockerDirProvider)
         configureExecBuildTask(tasks.execBuild, ext, dockerDirProvider, dockerDependencies)
         registerTagAndPushTasks(project, ext, tasks, dockerDirProvider, dockerDependencies)
-        tasks.dockerfileZip.get().from(ext.resolvedDockerfile)
+        tasks.dockerfileZip.configure { archive ->
+            archive.from(ext.resolvedDockerfile)
+            // Standalone container projects may have no Base plugin to supply archive defaults.
+            if (!project.pluginManager.hasPlugin("base")) {
+                archive.destinationDirectory.convention(project.layout.buildDirectory.dir("distributions"))
+                archive.archiveBaseName.convention(project.name)
+                if (project.version != Project.DEFAULT_VERSION) {
+                    archive.archiveVersion.convention(project.version.toString())
+                }
+            }
+        }
     }
 
     private fun configureCleanTask(
@@ -294,6 +302,21 @@ class CoreVaultDockerPlugin @Inject constructor(
             val prepare = context.tasks.prepare
             val dockerDependencies = context.dockerDependencies
 
+            // The version tag is historically included even when the project has no version.
+            // Warn only when that implicit push executes, including on configuration-cache reuse.
+            if (context.project.version == Project.DEFAULT_VERSION &&
+                displayName == Project.DEFAULT_VERSION &&
+                displayName !in ext.tags &&
+                finalTag.endsWith(":$displayName")
+            ) {
+                task.doFirst {
+                    it.logger.warn(
+                        "Pushing '$finalTag' because project.version is unset. " +
+                            "Set project.version or run a specific dockerPush<tag> task to select the intended tag.",
+                    )
+                }
+            }
+
             if (ext.buildx) {
                 configureBuildxPushTask(task, ext, prepare, dockerDependencies, finalTag, metadataFile.name)
             } else {
@@ -355,8 +378,6 @@ class CoreVaultDockerPlugin @Inject constructor(
     }
 
     companion object {
-        @Suppress("unused")
-        private val log: Logger = Logging.getLogger(CoreVaultDockerPlugin::class.java)
         private val LABEL_KEY_PATTERN: Pattern = Pattern.compile("^[a-z0-9.-]+$")
 
         private fun buildCommandLine(

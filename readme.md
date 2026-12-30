@@ -25,7 +25,8 @@ This repository provides three Gradle plugins for working with Docker containers
   cleaning up a named container based on a specified image.
 
 The plugins are compatible with Gradle 8.14+ and Gradle 9.x and are compatible
-with the Gradle configuration cache.
+with the Gradle configuration cache. See the [roadmap](ROADMAP.md) for planned
+features and the [contribution guide](CONTRIBUTING.md) for build and test commands.
 
 Docker Plugin
 -------------
@@ -83,8 +84,32 @@ docker {
   Can also be configured with `provenance 'min'`; requires `buildx = true`.
 - `secrets` (optional) a list of `--secret` arguments for the build; defaults to empty.
 
-To build a docker image, run the `docker` task. To push it, run `dockerPush`.
-Tag and push tasks are generated for each `tags` entry, each `tag`, and the project version.
+### Choosing which tags to push
+
+The `docker` task builds the image named by `imageName`. Both `dockerPush`
+and `dockerTagsPush` push every generated tag, including the project version,
+each entry in `tags` and each named `tag`. A tag in `imageName` alone does not
+select the destination of `dockerPush`.
+
+If the project version is unset, Gradle uses `unspecified`. For example,
+`imageName = 'registry.example.com/team/app:rc'` with no other tags builds
+`:rc` locally and `dockerPush` publishes `:unspecified`. The plugin warns
+before that implicit push and preserves the existing destination.
+
+Set the Gradle project version to publish a versioned image. To publish a single
+additional tag, declare it and run its specific task.
+
+```gradle
+version = '1.2.3'
+docker {
+    imageName = 'registry.example.com/team/app:local'
+    tags = ['rc']
+}
+```
+
+Here, `./gradlew dockerPushRc` publishes only `:rc`. Running `./gradlew dockerPush`
+publishes both `:rc` and `:1.2.3`.
+
 When `buildx = true`, generated `dockerPush<tag>` tasks run `docker buildx build --push`
 for the final tag and write Docker build metadata to `build/docker/metadata-<taskName>.json`.
 
@@ -256,7 +281,7 @@ Tasks
    * `docker`: build a docker image with the specified name and Dockerfile
    * `dockerTag`: tag the docker image with all specified tags
    * `dockerTag<tag>`: tag the docker image with `<tag>`
-   * `dockerPush`: push the specified image to a docker repository
+   * `dockerPush`: push all generated tags, including the project version
    * `dockerPush<tag>`: push the `<tag>` docker image to a docker repository
    * `dockerTagsPush`: push all tagged docker images to a docker repository
    * `dockerPrepare`: prepare to build a docker image by copying dependent task

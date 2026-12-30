@@ -18,9 +18,29 @@ projects, but in the end it makes it easier to merge changes and maintain in the
 
 Testing
 -------
-We kindly ask that all new features and fixes for an issue should include any unit tests. Even if it is small
-improvement, adding a unit test will help to ensure no regressions or the issue is not re-introduced. If you need help
-with writing a test for your feature, please don't be shy and ask!
+Use the Gradle wrapper with an installed JDK 17 or newer. CI uses JDK 21 and
+the plugin targets Java 17. Set `JAVA_HOME` to your JDK if necessary. The
+wrapper no longer downloads JDKs. On Windows, use `.\gradlew.bat`.
+
+| Command | Checks |
+| --- | --- |
+| `./gradlew build` | Compile, package, verify dependency locks, validate the plugins and run the engine-free suite |
+| `./gradlew test` | Unit and TestKit coverage for Groovy and Kotlin builds, including configuration-cache reuse |
+| `./gradlew test -PtestGradleVersion=9.5.1` | Run TestKit consumer builds with a chosen Gradle version |
+| `./gradlew dockerTest` | Run the live integration suite, including a push to a disposable registry |
+
+Run both `build` and `dockerTest` for changes to Docker behavior. The Docker
+job requires a running Linux container engine, Buildx and Compose v2
+(`docker compose`). It may pull Alpine and the official registry image.
+The registry listens on an ephemeral port on the engine's loopback interface
+using host networking. The tests create uniquely named resources and clean
+them up after each test. No external push credentials are needed.
+
+Include tests for every new feature or fix. Add engine-free tests to
+`AbstractPluginTest` subclasses. Use
+`AbstractDockerTest` for tests that need Docker so that JUnit selects them
+only for `dockerTest`. Missing engine support must fail that job, including
+when `CI=true`.
 
 
 Documentation

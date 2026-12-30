@@ -132,106 +132,100 @@ class DockerComposePluginTests : AbstractPluginTest() {
     }
 
     @Test
-    fun `docker-compose is executed and fails on invalid file`() {
-        assumeDockerAvailable()
-        file("docker-compose.yml").writeText("FOO")
+    fun `standalone docker-compose remains the default`() {
         buildFile.writeText(
             """
-            plugins {
-                id 'com.corevaultsolutions.docker-compose'
+            plugins { id 'com.corevaultsolutions.docker-compose' }
+            task printInfo {
+                doLast {
+                    println "UP: ${'$'}{tasks.dockerComposeUp.commandLine}"
+                    println "DOWN: ${'$'}{tasks.dockerComposeDown.commandLine}"
+                }
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerComposeUp", "--stacktrace").buildAndFail()
-        // docker-compose v1 says "Top-level object must be a mapping";
-        // docker compose v2 says "cannot unmarshal !!str 'FOO'" or similar yaml error
-        assertTrue(
-            result.output.contains("Top-level object must be a mapping") ||
-                result.output.contains("unmarshal") ||
-                result.output.contains("yaml"),
-        )
+        val result = gradleRunner("printInfo").build()
+        val composeFile = file("docker-compose.yml")
+        assertTrue(result.output.contains("UP: [docker-compose, -f, $composeFile, up, -d]"))
+        assertTrue(result.output.contains("DOWN: [docker-compose, -f, $composeFile, down]"))
     }
+}
 
-    @Test
-    fun `docker-compose successfully creates docker container`() {
-        assumeDockerAvailable()
-        file("docker-compose.yml").writeText(
-            """
-            version: "2"
-            services:
-              hello:
-                container_name: "helloworld"
-                image: "alpine"
-                command: touch /test/foobarbaz
-                volumes:
-                  - ./:/test
-            """.trimIndent(),
-        )
+class DockerComposeIntegrationTests : AbstractDockerTest() {
+    private fun configureCompose(fileName: String? = null) {
         buildFile.writeText(
             """
-            plugins {
-                id 'com.corevaultsolutions.docker-compose'
-            }
-            """.trimIndent(),
-        )
-        gradleRunner("dockerComposeUp").build()
-        assertTrue(file("foobarbaz").exists())
-        execCond("docker", "stop", "helloworld")
-        execCond("docker", "rm", "helloworld")
-    }
-
-    @Test
-    fun `docker-compose successfully creates docker container from custom file`() {
-        assumeDockerAvailable()
-        file("test-file.yml").writeText(
-            """
-            version: "2"
-            services:
-              hello:
-                container_name: "helloworld2"
-                image: "alpine"
-                command: touch /test/qux
-                volumes:
-                  - ./:/test
-            """.trimIndent(),
-        )
-        buildFile.writeText(
-            """
-            plugins {
-                id 'com.corevaultsolutions.docker-compose'
-            }
+            plugins { id 'com.corevaultsolutions.docker-compose' }
             dockerCompose {
-                dockerComposeFile "test-file.yml"
+                composeCommand = 'docker compose -p $testId'
+                ${fileName?.let { "dockerComposeFile '$it'" }.orEmpty()}
             }
             """.trimIndent(),
         )
-        gradleRunner("dockerComposeUp").build()
-        assertTrue(file("qux").exists())
-        execCond("docker", "stop", "helloworld2")
-        execCond("docker", "rm", "helloworld2")
     }
 
     @Test
-    fun `docker-compose stop successfully stops docker container`() {
-        assumeDockerAvailable()
-        file("docker-compose.yml").writeText(
+    fun `compose rejects invalid files`() {
+        configureCompose()
+        file("docker-compose.yml").writeText("FOO")
+        val result = gradleRunner("dockerComposeUp").buildAndFail()
+        assertEquals(TaskOutcome.FAILED, result.task(":dockerComposeUp")?.outcome)
+        assertTrue(result.output.contains("mapping") || result.output.contains("unmarshal") || result.output.contains("yaml"))
+    }
+
+    @Test
+    fun `compose uses the default project file`() {
+        checkBindMount()
+    }
+
+    @Test
+    fun `compose uses a custom project file`() {
+        checkBindMount("test-file.yml")
+    }
+
+    private fun checkBindMount(fileName: String? = null) {
+        configureCompose(fileName)
+        file(fileName ?: "docker-compose.yml").writeText(
             """
-            version: "2"
             services:
               hello:
-                container_name: "unit-test-docker-compose-stop"
-                image: "alpine"
-                command: sh -c 'while sleep 3600; do :; done'
+                container_name: "$testId"
+                image: "$alpine"
+                command: touch /test/result
+                volumes:
+                  - ./:/test
             """.trimIndent(),
         )
-        buildFile.writeText(
+        try {
+            gradleRunner("dockerComposeUp").build()
+            // Compose starts detached. Wait for the command before inspecting its output.
+            assertEquals("0", docker("wait", testId))
+            assertTrue(file("result").exists())
+        } finally {
+            gradleRunner("dockerComposeDown").build()
+        }
+    }
+
+    @Test
+    fun `compose down removes a running service`() {
+        configureCompose()
+        file("docker-compose.yml").writeText(
             """
-            plugins {
-                id 'com.corevaultsolutions.docker-compose'
-            }
+            services:
+              hello:
+                container_name: "$testId"
+                image: "$alpine"
+                command: sleep 300
+                stop_grace_period: 1s
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerComposeUp", "dockerComposeDown").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerComposeDown")?.outcome)
+        try {
+            gradleRunner("dockerComposeUp").build()
+            assertEquals("true", docker("inspect", "--format={{.State.Running}}", testId))
+        } finally {
+            val result = gradleRunner("dockerComposeDown").build()
+            assertEquals(TaskOutcome.SUCCESS, result.task(":dockerComposeDown")?.outcome)
+        }
+        assertTrue(docker("ps", "-aq", "--filter", "name=^/$testId$").isEmpty())
     }
 }

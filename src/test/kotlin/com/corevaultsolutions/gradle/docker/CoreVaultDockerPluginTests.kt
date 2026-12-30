@@ -23,12 +23,14 @@ import org.gradle.testkit.runner.TaskOutcome
 import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
 import java.util.stream.Stream
+import java.util.zip.ZipFile
 
 class CoreVaultDockerPluginTests : AbstractPluginTest() {
 
@@ -432,126 +434,69 @@ class CoreVaultDockerPluginTests : AbstractPluginTest() {
         assertTrue(result.output.contains("dockerPush2.3.4"))
     }
 
-    // -------------------------------------------------------------------------
-    // Integration tests — require a Docker daemon
-    // -------------------------------------------------------------------------
-
     @Test
-    fun `check plugin creates a docker container with default configuration`() {
-        assumeDockerAvailable()
-        val id = "id1"
-        file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER $id\n")
+    fun `unset version preserves the implicit tag even when imageName has a tag`() {
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
-            docker { imageName = '$id' }
-            """.trimIndent(),
-        )
-        val result = gradleRunner("docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertTrue(exec("docker", "inspect", "--format", "{{.Author}}", id).trim() == id)
-        execCond("docker", "rmi", "-f", id)
-    }
-
-    @Test
-    fun `check plugin creates a docker container with non-standard Dockerfile name`() {
-        assumeDockerAvailable()
-        val id = "id2"
-        file("foo").writeText("FROM alpine:3.2\nMAINTAINER $id\n")
-        buildFile.writeText(
-            """
-            plugins { id 'com.corevaultsolutions.docker' }
-            docker {
-                imageName = '$id'
-                dockerfile project.file("foo")
+            docker { imageName = 'registry.example.com:5000/app:rc' }
+            task printInfo {
+                doLast {
+                    println "TAG: ${'$'}{tasks.dockerTagUnspecified.commandLine}"
+                    println "PUSH: ${'$'}{tasks.dockerPushUnspecified.commandLine}"
+                }
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertTrue(exec("docker", "inspect", "--format", "{{.Author}}", id).trim() == id)
-        execCond("docker", "rmi", "-f", id)
+        val result = gradleRunner("printInfo").build()
+        val repo = "registry.example.com:5000/app"
+        assertTrue(result.output.contains("TAG: [docker, tag, $repo:rc, $repo:unspecified]"))
+        assertTrue(result.output.contains("PUSH: [docker, push, $repo:unspecified]"))
+        assertFalse(result.output.contains("project.version is unset"))
     }
 
     @Test
-    fun `check files are correctly added to docker context`() {
-        assumeDockerAvailable()
-        val id = "id3"
-        val filename = "foo.txt"
-        file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER $id\nADD $filename /tmp/\n")
+    fun `dockerfileZip works without applying a language or base plugin`() {
+        file("settings.gradle").writeText("rootProject.name = 'sample'")
+        file("Dockerfile").writeText("FROM scratch\n")
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
-            docker {
-                imageName = '$id'
-                files "$filename"
-            }
+            version = '1.2.3'
+            docker { imageName = 'sample' }
             """.trimIndent(),
         )
-        File(projectDir, filename).createNewFile()
-        val result = gradleRunner("docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        execCond("docker", "rmi", "-f", id)
+        val result = gradleRunner("dockerfileZip").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerfileZip")?.outcome)
+        ZipFile(file("build/distributions/sample-1.2.3.zip")).use { zip ->
+            assertEquals(1, zip.size())
+            val contents = zip.getInputStream(zip.getEntry("Dockerfile")).bufferedReader().use { it.readText() }
+            assertEquals("FROM scratch\n", contents)
+        }
     }
 
     @Test
-    fun `check multiarch`() {
-        assumeDockerAvailable()
-        val id = "id4"
-        val filename = "foo.txt"
-        file("Dockerfile").writeText("FROM alpine\nMAINTAINER $id\nADD $filename /tmp/\n")
+    fun `dockerfileZip respects custom base plugin conventions`() {
+        file("Dockerfile").writeText("FROM scratch\n")
         buildFile.writeText(
             """
-            plugins { id 'com.corevaultsolutions.docker' }
-            docker {
-                imageName = '$id'
-                files "$filename"
-                buildx = true
-                load = true
-                platform = ['linux/arm64']
+            plugins {
+                id 'base'
+                id 'com.corevaultsolutions.docker'
             }
+            base {
+                archivesName = 'custom'
+                distsDirectory = layout.buildDirectory.dir('artifacts')
+            }
+            docker { imageName = 'sample' }
             """.trimIndent(),
         )
-        File(projectDir, filename).createNewFile()
-        val result = gradleRunner("docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        execCond("docker", "rmi", "-f", id)
+        gradleRunner("dockerfileZip").build()
+        assertTrue(file("build/artifacts/custom.zip").isFile)
     }
 
     @Test
-    fun `applies all configured tags`() {
-        assumeDockerAvailable()
-        val id = "id13"
-        file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER $id\n")
-        buildFile.writeText(
-            """
-            plugins { id 'com.corevaultsolutions.docker' }
-            docker {
-                imageName = '$id'
-                tags = ['latest', 'another', 'withTaskName@2.0', "newImageName@${id}-new:latest"]
-                tag 'withTaskNameByTag', '${id}:new-latest'
-            }
-            """.trimIndent(),
-        )
-        val result = gradleRunner("dockerTag").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerTag")?.outcome)
-        execCond("docker", "rmi", "-f", id)
-        execCond("docker", "rmi", "-f", "$id:another")
-        execCond("docker", "rmi", "-f", "$id:latest")
-        execCond("docker", "rmi", "-f", "$id:2.0")
-        execCond("docker", "rmi", "-f", "$id-new:latest")
-        execCond("docker", "rmi", "-f", "$id:new-latest")
-    }
-
-    @Test
-    fun `running tag task creates images with specified tags`() {
-        assumeDockerAvailable()
+    fun `tag task command lines use the specified tags`() {
         val id = "id6"
         file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER $id\n")
         buildFile.writeText(
@@ -573,33 +518,150 @@ class CoreVaultDockerPluginTests : AbstractPluginTest() {
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerTag", "printInfo").build()
+        val result = gradleRunner("printInfo").build()
         // Tag command lines are resolved at configuration time.
         assertTrue(result.output.contains("LATEST: [docker, tag, $id, $id:latest]"))
         assertTrue(result.output.contains("ANOTHER: [docker, tag, $id, $id:another]"))
         assertTrue(result.output.contains("WITH_TASK_NAME: [docker, tag, $id, $id:2.0]"))
         assertTrue(result.output.contains("NEW_IMAGE_NAME: [docker, tag, $id, $id-new:latest]"))
         assertTrue(result.output.contains("WITH_TASK_NAME_BY_TAG: [docker, tag, $id, $id:new-latest]"))
+    }
+
+    @Test
+    fun `noCache pull and network options are passed to docker build`() {
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = 'build-flags'
+                noCache = true
+                pull = true
+                network = 'none'
+            }
+            task printInfo {
+                doLast { println "DOCKER: ${'$'}{tasks.docker.commandLine}" }
+            }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("printInfo").build()
+        assertTrue(result.output.contains("DOCKER: [docker, build, --no-cache, --network, none, --pull, -t, build-flags, .]"))
+    }
+}
+
+class DockerBuildIntegrationTests : AbstractDockerTest() {
+    @Test
+    fun `builds an image with default configuration`() {
+        val id = image()
+        file("Dockerfile").writeText("FROM scratch\nLABEL fixture=$id\n")
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker { imageName = '$id' }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("docker").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+        assertEquals(id, docker("image", "inspect", "--format", "{{.Config.Labels.fixture}}", id))
+    }
+
+    @Test
+    fun `builds an image with non-standard Dockerfile name`() {
+        val id = image()
+        file("foo").writeText("FROM scratch\nLABEL fixture=$id\n")
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = '$id'
+                dockerfile project.file("foo")
+            }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("docker").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+        assertEquals(id, docker("image", "inspect", "--format", "{{.Config.Labels.fixture}}", id))
+    }
+
+    @Test
+    fun `check files are correctly added to docker context`() {
+        val id = image()
+        val filename = "foo.txt"
+        file("Dockerfile").writeText("FROM scratch\nLABEL fixture=$id\nADD $filename /tmp/\n")
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = '$id'
+                files "$filename"
+            }
+            """.trimIndent(),
+        )
+        File(projectDir, filename).createNewFile()
+        val result = gradleRunner("docker").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+    }
+
+    @Test
+    fun `Buildx loads an arm64 image`() {
+        val id = image()
+        val filename = "foo.txt"
+        file("Dockerfile").writeText("FROM scratch\nLABEL fixture=$id\nADD $filename /tmp/\n")
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = '$id'
+                files "$filename"
+                buildx = true
+                load = true
+                platform = ['linux/arm64']
+            }
+            """.trimIndent(),
+        )
+        File(projectDir, filename).createNewFile()
+        val result = gradleRunner("docker").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+        assertEquals("arm64", docker("image", "inspect", "--format", "{{.Architecture}}", id))
+    }
+
+    @Test
+    fun `applies all configured tags`() {
+        val id = image()
+        val tags = listOf("$id:another", "$id:2.0", "$id-new:latest", "$id:new-latest", "$id:unspecified")
+        tags.forEach { image(it) }
+        file("Dockerfile").writeText("FROM scratch\nLABEL fixture=$id\n")
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = '$id'
+                tags = ['latest', 'another', 'withTaskName@2.0', "newImageName@${id}-new:latest"]
+                tag 'withTaskNameByTag', '${id}:new-latest'
+            }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("dockerTag").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerTag")?.outcome)
-        execCond("docker", "rmi", "-f", id)
-        execCond("docker", "rmi", "-f", "$id:latest")
-        execCond("docker", "rmi", "-f", "$id:another")
-        execCond("docker", "rmi", "-f", "$id:2.0")
-        execCond("docker", "rmi", "-f", "$id-new:latest")
-        execCond("docker", "rmi", "-f", "$id:new-latest")
+        val built = docker("image", "inspect", "--format", "{{.Id}}", id)
+        tags.forEach { tag -> assertEquals(built, docker("image", "inspect", "--format", "{{.Id}}", tag)) }
     }
 
     @Test
     fun `build args are correctly processed`() {
-        assumeDockerAvailable()
-        val id = "id7"
+        val id = image()
         file("Dockerfile").writeText(
             """
-            FROM alpine:3.2
+            FROM scratch
             ARG BUILD_ARG_NO_DEFAULT
             ARG BUILD_ARG_WITH_DEFAULT=defaultBuildArg
-            ENV ENV_BUILD_ARG_NO_DEFAULT ${'$'}BUILD_ARG_NO_DEFAULT
-            ENV ENV_BUILD_ARG_WITH_DEFAULT ${'$'}BUILD_ARG_WITH_DEFAULT
+            ENV ENV_BUILD_ARG_NO_DEFAULT=${'$'}BUILD_ARG_NO_DEFAULT
+            ENV ENV_BUILD_ARG_WITH_DEFAULT=${'$'}BUILD_ARG_WITH_DEFAULT
             """.trimIndent(),
         )
         buildFile.writeText(
@@ -613,112 +675,44 @@ class CoreVaultDockerPluginTests : AbstractPluginTest() {
         )
         val result = gradleRunner("docker").build()
         assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertTrue(exec("docker", "inspect", "--format", "{{.Config.Env}}", id).contains("ENV_BUILD_ARG_NO_DEFAULT=gradleBuildArg"))
-        assertTrue(exec("docker", "inspect", "--format", "{{.Config.Env}}", id).contains("BUILD_ARG_WITH_DEFAULT=gradleOverrideBuildArg"))
-        execCond("docker", "rmi", "-f", id)
+        assertTrue(docker("image", "inspect", "--format", "{{.Config.Env}}", id).contains("ENV_BUILD_ARG_NO_DEFAULT=gradleBuildArg"))
+        assertTrue(docker("image", "inspect", "--format", "{{.Config.Env}}", id).contains("BUILD_ARG_WITH_DEFAULT=gradleOverrideBuildArg"))
     }
 
     @Test
-    fun `rebuilding an image does it from scratch when noCache parameter is set`() {
-        assumeDockerAvailable()
-        val id = "id66"
-        val filename = "bar.txt"
-        file("Dockerfile").writeText("FROM alpine:3.2\nADD $filename /tmp/\n")
-        buildFile.writeText(
+    fun `noCache reruns a build step with unchanged inputs`() {
+        val id = image()
+        file("Dockerfile").writeText(
             """
-            plugins { id 'com.corevaultsolutions.docker' }
-            docker {
-                imageName = '$id'
-                files "$filename"
-                noCache = true
-            }
+            FROM $alpine
+            RUN head -c 32 /dev/urandom | sha256sum > /build-id
             """.trimIndent(),
         )
-        createFile(filename)
-        val result1 = gradleRunner("--info", "docker").build()
-        val imageId1 = exec("docker", "inspect", "--format={{.Id}}", id)
-        val result2 = gradleRunner("--info", "docker").build()
-        val imageId2 = exec("docker", "inspect", "--format={{.Id}}", id)
-        assertEquals(TaskOutcome.SUCCESS, result1.task(":docker")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result2.task(":docker")?.outcome)
-        assertTrue(imageId1 != imageId2)
-        execCond("docker", "rmi", "-f", id)
-    }
-
-    @Test
-    fun `base image is pulled when pull parameter is set`() {
-        assumeDockerAvailable()
-        val id = "id8"
-        file("Dockerfile").writeText("FROM alpine:3.2\n")
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
             docker {
                 imageName = '$id'
                 pull = true
+                noCache = true
+                network = 'none'
             }
             """.trimIndent(),
         )
-        execCond("docker", "pull", "alpine:3.2")
-        val result = gradleRunner("-i", "docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertTrue(result.output.contains("load metadata for docker.io/library/alpine"))
-        execCond("docker", "rmi", "-f", id)
-    }
-
-    @Test
-    fun `can build docker with network mode configured`() {
-        assumeDockerAvailable()
-        val id = "id11"
-        file("Dockerfile").writeText("FROM alpine:3.2\nRUN curl localhost:404\n")
-        buildFile.writeText(
-            """
-            plugins { id 'com.corevaultsolutions.docker' }
-            docker {
-                imageName = '$id'
-                network = 'foobar'
-            }
-            """.trimIndent(),
-        )
-        val result = gradleRunner("-i", "docker").buildAndFail()
-        assertEquals(TaskOutcome.FAILED, result.task(":docker")?.outcome)
-        assertTrue(
-            result.output.contains("network foobar not found") ||
-                result.output.contains("No such network: foobar") ||
-                result.output.contains("network mode \"foobar\" not supported by buildkit"),
-        )
-        execCond("docker", "rmi", "-f", id)
-    }
-
-    @Test
-    fun `can add files from project directory to build context`() {
-        assumeDockerAvailable()
-        val id = "id9"
-        val filename = "bar.txt"
-        file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER $id\nADD $filename /tmp/\n")
-        buildFile.writeText(
-            """
-            plugins { id 'com.corevaultsolutions.docker' }
-            docker {
-                imageName = '$id'
-                files "bar.txt"
-            }
-            """.trimIndent(),
-        )
-        createFile(filename)
-        val result = gradleRunner("docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        execCond("docker", "rmi", "-f", id)
+        gradleRunner("docker").build()
+        val first = docker("run", "--rm", id, "cat", "/build-id")
+        docker("tag", id, image("$id:first"))
+        gradleRunner("docker").build()
+        val second = docker("run", "--rm", id, "cat", "/build-id")
+        assertNotEquals(first, second, "The build reused the cached RUN layer")
     }
 
     @Test
     fun `when adding a project-dir file and a Tar file they both end up unzipped in docker image`() {
-        assumeDockerAvailable()
-        val id = "id10"
+        val id = image()
         createFile("from_project")
         createFile("from_tgz")
-        file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER id\nADD foo.tgz /tmp/\nADD from_project /tmp/\n")
+        file("Dockerfile").writeText("FROM scratch\nADD foo.tgz /tmp/\nADD from_project /tmp/\n")
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
@@ -741,14 +735,12 @@ class CoreVaultDockerPluginTests : AbstractPluginTest() {
         assertEquals(TaskOutcome.SUCCESS, result.task(":myTgz")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        execCond("docker", "rmi", "-f", id)
     }
 
     @Test
     fun `check labels are correctly applied to image`() {
-        assumeDockerAvailable()
-        val id = "id12"
-        file("Dockerfile").writeText("FROM alpine:3.2\n")
+        val id = image()
+        file("Dockerfile").writeText("FROM scratch\n")
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
@@ -761,16 +753,14 @@ class CoreVaultDockerPluginTests : AbstractPluginTest() {
         )
         val result = gradleRunner("docker").build()
         assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertTrue(exec("docker", "inspect", "--format", "{{.Config.Labels}}", id).contains("test-label"))
-        execCond("docker", "rmi", "-f", id)
+        assertTrue(docker("image", "inspect", "--format", "{{.Config.Labels}}", id).contains("test-label"))
     }
 
     @Test
     fun `can add entire directories via copyspec`() {
-        assumeDockerAvailable()
-        val id = "id14"
+        val id = image()
         createFile("myDir/bar")
-        file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER $id\nADD myDir /myDir/\n")
+        file("Dockerfile").writeText("FROM scratch\nLABEL fixture=$id\nADD myDir /myDir/\n")
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
@@ -783,6 +773,5 @@ class CoreVaultDockerPluginTests : AbstractPluginTest() {
         val result = gradleRunner("docker").build()
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
         assertTrue(file("build/docker/myDir/bar").exists())
-        execCond("docker", "rmi", "-f", id)
     }
 }

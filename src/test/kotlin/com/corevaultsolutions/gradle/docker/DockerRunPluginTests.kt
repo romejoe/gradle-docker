@@ -22,21 +22,19 @@ package com.corevaultsolutions.gradle.docker
 import org.gradle.testkit.runner.TaskOutcome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
+import java.net.ServerSocket
 
-class DockerRunPluginTests : AbstractPluginTest() {
+class DockerRunPluginTests : AbstractDockerTest() {
 
-    private val sep = System.lineSeparator()
-
-    // Every test in this class shells out to Docker, so skip them all in CI.
-    @BeforeEach
-    fun requireDocker() = assumeDockerAvailable()
+    private val name = container()
 
     @Test
     fun `can run, status, and stop a container made by the docker plugin`() {
-        file("Dockerfile").writeText("FROM alpine:3.2\nCMD sleep 1000\n")
+        file("Dockerfile").writeText("FROM $alpine\nCMD sleep 1000\n")
         buildFile.writeText(
             """
             plugins {
@@ -44,53 +42,54 @@ class DockerRunPluginTests : AbstractPluginTest() {
                 id 'com.corevaultsolutions.docker-run'
             }
             docker {
-                imageName = 'foo-image:latest'
+                imageName = '${image()}:latest'
             }
             dockerRun {
-                name 'foo'
-                image 'foo-image:latest'
+                name = '$name'
+                image = '$testId:latest'
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("docker", "dockerRemoveContainer", "dockerRun", "dockerRunStatus", "dockerStop").build()
+        val result = gradleRunner("docker", "dockerRun", "dockerRunStatus", "dockerStop").build()
         val offline = gradleRunner("dockerRunStatus", "dockerRemoveContainer").build()
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'foo' is RUNNING."))
+        assertTrue(result.output.contains("Docker container '$name' is RUNNING."))
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerStop")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, offline.task(":dockerRunStatus")?.outcome)
-        assertTrue(offline.output.contains("Docker container 'foo' is STOPPED."))
-        execCond("docker", "rmi", "-f", "foo-image")
+        assertEquals(TaskOutcome.SUCCESS, offline.task(":dockerRemoveContainer")?.outcome)
+        assertTrue(offline.output.contains("Docker container '$name' is STOPPED."))
     }
 
     @Test
     fun `can run, status, and stop a container`() {
+        val port = ServerSocket(0).use { it.localPort }
         buildFile.writeText(
             """
             plugins {
                 id 'com.corevaultsolutions.docker-run'
             }
             dockerRun {
-                name 'bar'
-                image 'alpine:3.2'
-                ports '8080'
+                name = '$name'
+                image = '$alpine'
+                ports '$port:8080'
                 command 'sleep', '1000'
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerRemoveContainer", "dockerRun", "dockerRunStatus", "dockerStop").build()
-        val offline = gradleRunner("dockerRunStatus", "dockerRemoveContainer").build()
+        val result = gradleRunner("dockerRun", "dockerRunStatus").build()
+        assertTrue(docker("port", name, "8080/tcp").contains(":$port"))
+        val offline = gradleRunner("dockerStop", "dockerRunStatus", "dockerRemoveContainer").build()
 
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'bar' is RUNNING."))
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerStop")?.outcome)
+        assertTrue(result.output.contains("Docker container '$name' is RUNNING."))
+        assertEquals(TaskOutcome.SUCCESS, offline.task(":dockerStop")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, offline.task(":dockerRunStatus")?.outcome)
-        assertTrue(offline.output.contains("Docker container 'bar' is STOPPED."))
+        assertEquals(TaskOutcome.SUCCESS, offline.task(":dockerRemoveContainer")?.outcome)
+        assertTrue(offline.output.contains("Docker container '$name' is STOPPED."))
     }
 
     @Test
@@ -101,17 +100,17 @@ class DockerRunPluginTests : AbstractPluginTest() {
                 id 'com.corevaultsolutions.docker-run'
             }
             dockerRun {
-                name 'bar-hostnetwork'
-                image 'alpine:3.2'
-                network 'host'
+                name = '$name'
+                image = '$alpine'
+                network = 'none'
+                command 'sleep', '1000'
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerRemoveContainer", "dockerRun", "dockerNetworkModeStatus").build()
+        val result = gradleRunner("dockerRun", "dockerNetworkModeStatus").build()
 
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
-        assertTrue(result.output.contains("Docker container 'bar-hostnetwork' is configured to run with 'host' network mode."))
+        assertTrue(result.output.contains("Docker container '$name' is configured to run with 'none' network mode."))
     }
 
     @Test
@@ -122,20 +121,18 @@ class DockerRunPluginTests : AbstractPluginTest() {
                 id 'com.corevaultsolutions.docker-run'
             }
             dockerRun {
-                name 'bar-nodaemonize'
-                image 'alpine:3.2'
-                ports '8080'
+                name = '$name'
+                image = '$alpine'
                 command 'echo', '"hello world"'
                 daemonize = false
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerRemoveContainer", "dockerRun", "dockerRunStatus").build()
+        val result = gradleRunner("dockerRun", "dockerRunStatus").build()
 
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'bar-nodaemonize' is STOPPED."))
+        assertTrue(result.output.contains("Docker container '$name' is STOPPED."))
     }
 
     @Test
@@ -146,10 +143,10 @@ class DockerRunPluginTests : AbstractPluginTest() {
                 id 'com.corevaultsolutions.docker-run'
             }
             dockerRun {
-                name 'bar-ignore-exit-code'
-                image 'alpine:3.2'
-                ports '8080'
-                command 'exit', '100'
+                name = '$name'
+                image = '$alpine'
+                command 'sh', '-c', 'exit 100'
+                daemonize = false
                 ignoreExitValue = true
             }
             """.trimIndent(),
@@ -160,7 +157,7 @@ class DockerRunPluginTests : AbstractPluginTest() {
 
     @Test
     fun `can set additional arguments`() {
-        file("Dockerfile").writeText("FROM alpine:3.2\nRUN mkdir /test\n")
+        file("Dockerfile").writeText("FROM $alpine\nRUN mkdir /test\n")
         buildFile.writeText(
             """
             plugins {
@@ -168,117 +165,61 @@ class DockerRunPluginTests : AbstractPluginTest() {
                 id 'com.corevaultsolutions.docker-run'
             }
             docker {
-                imageName = 'foo-image:latest'
+                imageName = '${image()}:latest'
             }
             dockerRun {
-                name 'foo'
-                image 'foo-image:latest'
+                name = '$name'
+                image = '$testId:latest'
                 arguments '-w=/test'
                 daemonize = false
                 command 'pwd'
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("docker", "dockerRemoveContainer", "dockerRun", "dockerRunStatus").build()
+        val result = gradleRunner("docker", "dockerRun", "dockerRunStatus").build()
 
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
         assertTrue(result.output.contains("/test"))
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'foo' is STOPPED."))
+        assertTrue(result.output.contains("Docker container '$name' is STOPPED."))
     }
 
-    @Test
-    fun `can mount volumes`() {
-        if (isCi()) return
-
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `can mount relative and absolute volumes`(absolute: Boolean) {
         val testFolder = directory("test")
-        file("Dockerfile").writeText(
-            """
-            FROM alpine:3.2
-            RUN mkdir /test
-            VOLUME /test
-            CMD cat /test/testfile
-            """.trimIndent(),
-        )
+        val hostPath = if (absolute) escapePath(testFolder.absolutePath) else "test"
+        File(testFolder, "testfile").writeText("HELLO WORLD")
         buildFile.writeText(
             """
-            plugins {
-                id 'com.corevaultsolutions.docker'
-                id 'com.corevaultsolutions.docker-run'
-            }
-            docker {
-                imageName = 'foo-image:latest'
-            }
+            plugins { id 'com.corevaultsolutions.docker-run' }
             dockerRun {
-                name 'foo'
-                image 'foo-image:latest'
-                volumes "test": "/test"
+                name = '$name'
+                image = '$alpine'
+                volumes "$hostPath": "/test"
                 daemonize = false
+                command 'cat', '/test/testfile'
             }
             """.trimIndent(),
         )
-        File(testFolder, "testfile").writeText("HELLO WORLD$sep")
-        val result = gradleRunner("docker", "dockerRemoveContainer", "dockerRun", "dockerRunStatus").build()
-
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
+        val result = gradleRunner("dockerRun").build()
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
         assertTrue(result.output.contains("HELLO WORLD"))
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'foo' is STOPPED."))
-    }
-
-    @Test
-    fun `can mount volumes specified with an absolute path`() {
-        if (isCi()) return
-
-        val testFolder = directory("test")
-        file("Dockerfile").writeText(
-            """
-            FROM alpine:3.2
-            RUN mkdir /test
-            VOLUME /test
-            CMD cat /test/testfile
-            """.trimIndent(),
-        )
-        buildFile.writeText(
-            """
-            plugins {
-                id 'com.corevaultsolutions.docker'
-                id 'com.corevaultsolutions.docker-run'
-            }
-            docker {
-                imageName = 'foo-image:latest'
-            }
-            dockerRun {
-                name 'foo'
-                image 'foo-image:latest'
-                volumes "${escapePath(testFolder.absolutePath)}": "/test"
-                daemonize = false
-            }
-            """.trimIndent(),
-        )
-        File(testFolder, "testfile").writeText("HELLO WORLD$sep")
-        val result = gradleRunner("docker", "dockerRemoveContainer", "dockerRun", "dockerRunStatus").build()
-
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
-        assertTrue(result.output.contains("HELLO WORLD"))
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'foo' is STOPPED."))
+        assertTrue(result.output.contains("Docker container '$name' is STOPPED."))
     }
 
     @Test
     fun `can run with environment variables`() {
         file("Dockerfile").writeText(
             """
-            FROM alpine:3.2
+            FROM $alpine
             RUN mkdir /test
             VOLUME /test
-            ENV MYVAR1 QUUW
-            ENV MYVAR2 QUUX
-            ENV MYVAR3 QUUY
-            ENV MYVAR4 QUUZ
+            ENV MYVAR1=QUUW
+            ENV MYVAR2=QUUX
+            ENV MYVAR3=QUUY
+            ENV MYVAR4=QUUZ
             CMD echo "${'$'}MYVAR1 = ${'$'}MYVAR2 = ${'$'}MYVAR3 = ${'$'}MYVAR4"
             """.trimIndent(),
         )
@@ -289,23 +230,22 @@ class DockerRunPluginTests : AbstractPluginTest() {
                 id 'com.corevaultsolutions.docker-run'
             }
             docker {
-                imageName = 'foo-image:latest'
+                imageName = '${image()}:latest'
             }
             dockerRun {
-                name 'foo-envvars'
-                image 'foo-image:latest'
+                name = '$name'
+                image = '$testId:latest'
                 env 'MYVAR1': 'FOO', 'MYVAR2': 'BAR', 'MYVAR4': 'ZIP'
                 daemonize = false
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("docker", "dockerRemoveContainer", "dockerRun", "dockerRunStatus").build()
+        val result = gradleRunner("docker", "dockerRun", "dockerRunStatus").build()
 
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRemoveContainer")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
         assertTrue(result.output.contains("FOO = BAR = QUUY = ZIP"))
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'foo-envvars' is STOPPED."))
+        assertTrue(result.output.contains("Docker container '$name' is STOPPED."))
     }
 
 }
