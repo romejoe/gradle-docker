@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -33,10 +35,14 @@ object RecordingCli {
         val command = args.drop(1)
         log.appendText((listOf(File("").absolutePath) + command).joinToString("\t") + "\n")
         System.getenv("GRADLE_DOCKER_RECORD_MARKER")?.let { println("marker=$it") }
+        if (command.last() == "offline") {
+            System.err.println("Cannot connect to Podman")
+            exitProcess(125)
+        }
         when (command[1]) {
-            "inspect" -> {
+            "inspect", "container" -> {
                 System.err.println("diagnostic on stderr")
-                when (command[2]) {
+                when (command[command.indexOf("inspect") + 1]) {
                     "--format={{.State.Running}}" -> println("true")
                     "--format={{.HostConfig.NetworkMode}}" -> println("bridge")
                     "--format" -> println("registry.invalid/app@sha256:" + "a".repeat(64))
@@ -47,7 +53,19 @@ object RecordingCli {
                 val index = command.indexOf("--metadata-file")
                 if (index >= 0) File(command[index + 1]).writeText("""{"containerimage.digest":"recorded"}""")
             }
-            "push" -> if (command.last().endsWith(":fail")) exitProcess(18)
+            "push" -> {
+                val flag = command.indexOf("--digestfile")
+                if (flag >= 0) {
+                    val digest = File(command[flag + 1])
+                    check(digest.isAbsolute && digest.isFile && digest.length() == 0L)
+                    when (command.last().substringAfterLast(':')) {
+                        "empty" -> Unit
+                        "malformed" -> digest.writeText("sha256:1234")
+                        else -> digest.writeText("sha256:" + "b".repeat(64) + "\n")
+                    }
+                }
+                if (command.last().endsWith(":fail")) exitProcess(18)
+            }
         }
     }
 }
@@ -77,8 +95,8 @@ class EngineExecutionTests : AbstractPluginTest() {
         }
 
     @Test
-    fun `classic push uses the selected engine for every step including digest inspection on cache reuse`() {
-        val engine = recorder("podman")
+    fun `classic Docker push uses the selected engine for every step including digest inspection on cache reuse`() {
+        val engine = recorder("docker")
         file("Dockerfile").writeText("FROM scratch\n")
         buildFile.writeText(
             """
@@ -91,10 +109,10 @@ class EngineExecutionTests : AbstractPluginTest() {
             """.trimIndent(),
         )
         val expected = listOf(
-            listOf("podman", "build", "--build-arg", "MESSAGE=two words", "-t", "registry.invalid/app:local", "."),
-            listOf("podman", "tag", "registry.invalid/app:local", "registry.invalid/app:rc"),
-            listOf("podman", "push", "registry.invalid/app:rc"),
-            listOf("podman", "inspect", "--format", "{{index .RepoDigests 0}}", "registry.invalid/app:rc"),
+            listOf("docker", "build", "--build-arg", "MESSAGE=two words", "-t", "registry.invalid/app:local", "."),
+            listOf("docker", "tag", "registry.invalid/app:local", "registry.invalid/app:rc"),
+            listOf("docker", "push", "registry.invalid/app:rc"),
+            listOf("docker", "inspect", "--format", "{{index .RepoDigests 0}}", "registry.invalid/app:rc"),
         )
         repeat(2) { attempt ->
             val result = gradleRunner(
@@ -108,6 +126,82 @@ class EngineExecutionTests : AbstractPluginTest() {
             assertEquals("registry.invalid/app:rc", metadata["image.name"])
         }
         assertEquals(expected + expected, calls(file("build/docker")))
+    }
+
+    @Test
+    fun `Podman writes one digest per tag and never inspects local image state`() {
+        val engine = recorder("podman")
+        val context = directory("image source")
+        val source = file("image source/Containerfile").apply { writeText("FROM scratch\n") }
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            version = 'rc'
+            layout.buildDirectory = file('output dir')
+            docker {
+                imageName = 'registry.invalid/app:local'
+                contextDir = file('image source')
+                tag 'mirror', 'registry.invalid/mirror:dev'
+            }
+            """.trimIndent(),
+        )
+        val tags = mapOf("Rc" to "registry.invalid/app:rc", "Mirror" to "registry.invalid/mirror:dev")
+        repeat(2) { attempt ->
+            val result = gradleRunner(
+                "dockerPush", "-PcontainerEngine=$engine", "--configuration-cache", "--configuration-cache-problems=fail",
+            ).build()
+            if (attempt == 1) assertTrue(result.output.contains("Configuration cache entry reused"), result.output)
+            val commands = calls(context).drop(attempt * 5)
+            assertEquals(5, commands.size)
+            assertEquals(
+                listOf("podman", "build", "-t", "registry.invalid/app:local", "-f", source.absolutePath, context.absolutePath),
+                commands.first(),
+            )
+            for ((tag, target) in tags) {
+                val digest = projectDir.resolve("output dir/tmp/dockerPush$tag/podman.digest")
+                assertTrue(listOf("podman", "tag", "registry.invalid/app:local", target) in commands)
+                assertTrue(listOf("podman", "push", "--digestfile", digest.absolutePath, target) in commands)
+                assertFalse(digest.exists())
+                val metadata = JsonSlurper().parse(file("output dir/docker/metadata-$tag.json")) as Map<*, *>
+                assertEquals("sha256:" + "b".repeat(64), metadata["containerimage.digest"])
+                assertEquals(target, metadata["image.name"])
+            }
+            assertEquals(listOf("Containerfile"), context.list()!!.toList())
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["empty", "malformed", "fail"])
+    fun `Podman push errors leave no digest or new metadata`(tag: String) {
+        val engine = recorder("podman")
+        file("Containerfile").writeText("FROM scratch\n")
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            version = '$tag'
+            docker { imageName = 'registry.invalid/app:dev' }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("dockerPush", "-PcontainerEngine=$engine").buildAndFail()
+        val expected = if (tag == "fail") "exit value 18" else "valid SHA-256 digest"
+        assertTrue(result.output.contains(expected), result.output)
+        assertEquals("FROM scratch\n", file("build/docker/Dockerfile").readText())
+        val suffix = tag.replaceFirstChar { it.uppercase() }
+        assertFalse(projectDir.resolve("build/tmp/dockerPush$suffix/podman.digest").exists())
+        assertFalse(projectDir.resolve("build/docker/metadata-$suffix.json").exists())
+        val commands = calls(file("build/docker"))
+        assertEquals(listOf("build", "tag", "push"), commands.map { it[1] })
+        assertEquals(listOf("-f", "Dockerfile", "."), commands.first().takeLast(3))
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["dockerRunStatus", "dockerNetworkModeStatus", "dockerStop", "dockerRemoveContainer"])
+    fun `Podman connection errors are reported by inspection and cleanup tasks`(name: String) {
+        val engine = recorder("podman")
+        buildFile.writeText("plugins { id 'com.corevaultsolutions.docker-run' }\ndockerRun { name = 'offline' }")
+        val result = gradleRunner(name, "-PcontainerEngine=$engine").buildAndFail()
+        assertTrue(result.output.contains("Cannot connect to Podman"), result.output)
+        assertFalse(result.output.contains("is STOPPED."))
     }
 
     @Test
@@ -141,7 +235,8 @@ class EngineExecutionTests : AbstractPluginTest() {
         val expected = listOf("docker", "podman").flatMap { engine ->
             listOf(
                 listOf(engine, "build", "-t", "app:dev", "-f", dockerfile.absolutePath, projectDir.absolutePath),
-                listOf(engine, "inspect", "--format={{.State.Running}}", "app"),
+                listOf(engine) + (if (engine == "podman") listOf("container") else emptyList()) +
+                    listOf("inspect", "--format={{.State.Running}}", "app"),
             )
         }
         assertEquals(expected, calls())
@@ -183,10 +278,10 @@ class EngineExecutionTests : AbstractPluginTest() {
                     "podman", "run", "-d", "--network", "bridge", "-p", "8080:80", "-v", "$host:/data",
                     "-e", "MESSAGE=two words", "--name", "fixture", "--read-only", "sample:local", "echo", "hello world",
                 ),
-                listOf("podman", "inspect", "--format={{.State.Running}}", "fixture"),
-                listOf("podman", "inspect", "--format={{.HostConfig.NetworkMode}}", "fixture"),
-                listOf("podman", "stop", "fixture"),
-                listOf("podman", "rm", "fixture"),
+                listOf("podman", "container", "inspect", "--format={{.State.Running}}", "fixture"),
+                listOf("podman", "container", "inspect", "--format={{.HostConfig.NetworkMode}}", "fixture"),
+                listOf("podman", "stop", "--ignore", "fixture"),
+                listOf("podman", "rm", "--ignore", "fixture"),
             ),
             actual,
         )

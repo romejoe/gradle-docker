@@ -47,22 +47,22 @@ gradlePlugin {
             id = 'com.corevaultsolutions.docker'
             displayName = 'CoreVault Gradle Docker'
             implementationClass = 'com.corevaultsolutions.gradle.docker.CoreVaultDockerPlugin'
-            description = 'Simple Docker orchestrator for executing docker build and push from within Gradle.'
-            tags = ['docker', 'container', 'build', 'push']
+            description = 'Build, tag and push images with Docker or Podman from Gradle.'
+            tags = ['docker', 'podman', 'container', 'build', 'push']
         }
         dockerComposePlugin {
             id = 'com.corevaultsolutions.docker-compose'
             displayName = 'CoreVault Gradle Docker-Compose'
             implementationClass = 'com.corevaultsolutions.gradle.docker.DockerComposePlugin'
-            description = 'Docker Compose orchestrator for docker-compose up/down from within Gradle.'
-            tags = ['docker-compose', 'docker', 'compose']
+            description = 'Generate Compose files and manage services with Docker or Podman from Gradle.'
+            tags = ['docker-compose', 'docker', 'podman', 'compose']
         }
         dockerRunPlugin {
             id = 'com.corevaultsolutions.docker-run'
             displayName = 'CoreVault Gradle Docker-Run'
             implementationClass = 'com.corevaultsolutions.gradle.docker.DockerRunPlugin'
-            description = 'Docker Run task orchestrator for running containers from within Gradle.'
-            tags = ['docker-run', 'docker', 'container']
+            description = 'Run, inspect, stop and remove containers with Docker or Podman from Gradle.'
+            tags = ['docker-run', 'docker', 'podman', 'container']
         }
     }
 }
@@ -75,7 +75,7 @@ mavenPublishing {
     coordinates(project.group.toString(), 'gradle-docker', project.version.toString())
     pom {
         name = 'CoreVault Gradle Docker'
-        description = 'Gradle plugins for building, composing, and running Docker workloads.'
+        description = 'Gradle plugins for building images and running containers with Docker and Podman.'
         inceptionYear = '2025'
         url = 'https://github.com/CoreVault-Solutions/gradle-docker'
         licenses {
@@ -111,19 +111,21 @@ tasks.withType(Test).configureEach {
 }
 
 tasks.named('test', Test) {
-    useJUnitPlatform { excludeTags 'docker' }
+    useJUnitPlatform { excludeTags 'docker', 'podman' }
     providers.gradleProperty('testGradleVersion').orNull?.with { version ->
         systemProperty 'testGradleVersion', version
     }
 }
 
-tasks.register('dockerTest', Test) {
-    group = 'verification'
-    description = 'Runs integration tests against a real Docker engine with Buildx and Compose.'
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    useJUnitPlatform { includeTags 'docker' }
-    // The state of the external engine and registry cannot be captured by task inputs.
-    doNotTrackState('Tests exercise a live Docker engine')
-    shouldRunAfter tasks.named('test')
+['docker': 'Docker with Buildx and Compose', 'podman': 'rootless Podman with a Compose provider'].each { engine, label ->
+    tasks.register("${engine}Test", Test) {
+        group = 'verification'
+        description = "Runs integration tests against $label."
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform { includeTags engine }
+        // The state of the external engine and registry cannot be captured by task inputs.
+        doNotTrackState("Tests exercise a live $engine engine")
+        shouldRunAfter tasks.named('test')
+    }
 }

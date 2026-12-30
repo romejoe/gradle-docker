@@ -30,7 +30,6 @@ private fun validateBuildOptions(engine: ContainerEngine, ext: DockerExtension) 
             if (ext.buildx) add("buildx")
             if (ext.load) add("load")
             if (ext.push) add("push")
-            if (ext.platform.isNotEmpty()) add("platform")
             if (ext.builder != null) add("builder")
             if (ext.sbom) add("sbom")
             if (ext.sbomGenerator != null) add("sbomGenerator")
@@ -40,6 +39,12 @@ private fun validateBuildOptions(engine: ContainerEngine, ext: DockerExtension) 
             throw GradleException(
                 "Buildx options require Docker. Remove ${options.joinToString()} from docker { } " +
                     "or set -PcontainerEngine=docker.",
+            )
+        }
+        if (ext.platform.size > 1 || ext.platform.any { it.isBlank() || ',' in it }) {
+            throw GradleException(
+                "Podman builds support one platform. Set docker.platform to a single target such as linux/amd64 " +
+                    "or use Docker Buildx for multiple platforms.",
             )
         }
     }
@@ -62,6 +67,7 @@ internal fun imageBuildCommand(
         appendBuildxArgs(cmdList, ext, forceBuildxPush = metadataFile != null)
     } else {
         cmdList.add("build")
+        if (engine.isPodman) ext.platform.singleOrNull()?.let { cmdList.addAll(listOf("--platform", it)) }
     }
     if (ext.noCache) cmdList.add("--no-cache")
     ext.target?.takeIf { it.isNotBlank() }?.let { cmdList.addAll(listOf("--target", it)) }
@@ -81,6 +87,8 @@ internal fun imageBuildCommand(
         cmdList.addAll(listOf("--metadata-file", path))
     }
     if (direct == null) {
+        // Staging always renames the selected file. Podman may otherwise prefer a copied Containerfile.
+        if (engine.isPodman) cmdList.addAll(listOf("-f", "Dockerfile"))
         cmdList.add(".")
     } else {
         cmdList.addAll(listOf("-f", checkNotNull(ext.resolvedDockerfile).absolutePath, direct.absolutePath))
@@ -140,7 +148,17 @@ internal fun pushedDigest(image: String, result: CommandOutput): String {
     return result.stdout
 }
 
-internal fun imageMetadata(image: String, digest: String): String =
+private val PODMAN_DIGEST = Regex("sha256:[0-9a-f]{64}")
+
+internal fun podmanDigest(image: String, contents: String): String {
+    val digest = contents.trim()
+    if (!PODMAN_DIGEST.matches(digest)) {
+        throw GradleException("Podman did not write a valid SHA-256 digest for $image to --digestfile.")
+    }
+    return digest
+}
+
+internal fun renderImageMetadata(image: String, digest: String): String =
     """{"containerimage.digest":"${jsonEscape(digest)}","image.name":"${jsonEscape(image)}"}"""
 
 private fun jsonEscape(value: String): String =

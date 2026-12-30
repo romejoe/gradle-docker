@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource
 class ContainerEngineTests : AbstractPluginTest() {
     @Test
     fun `help and template generation do not realize or launch engine tasks`() {
+        file("Containerfile").writeText("FROM scratch\n")
         file("docker-compose.yml.template").writeText("image: '{{app}}'\n")
         buildFile.writeText(
             """
@@ -81,9 +82,10 @@ class ContainerEngineTests : AbstractPluginTest() {
             }
             afterEvaluate {
                 fun command(name: String) = tasks.named<Exec>(name).get().commandLine
-                check(command("docker") == listOf("podman", "build", "-t", "example:dev", "."))
+                check(command("docker") == listOf("podman", "build", "-t", "example:dev", "-f", "Dockerfile", "."))
                 check(command("dockerTagRc") == listOf("podman", "tag", "example:dev", "example:rc"))
-                check(command("dockerPushRc") == listOf("podman", "push", "example:rc"))
+                check(command("dockerPushRc") == listOf("podman", "push", "--digestfile",
+                    file("build/tmp/dockerPushRc/podman.digest").absolutePath, "example:rc"))
                 check(command("dockerComposeUp") == listOf("podman", "compose", "-f",
                     file("docker-compose.yml").absolutePath, "up", "-d"))
             }
@@ -135,7 +137,7 @@ class ContainerEngineTests : AbstractPluginTest() {
 
     @ParameterizedTest
     @ValueSource(strings = [
-        "buildx = true", "load = true", "push = true", "platform = ['linux/amd64']",
+        "buildx = true", "load = true", "push = true",
         "builder = 'remote'", "sbom = true", "sbomGenerator = 'generator'", "provenanceMode = 'min'",
     ])
     fun `Docker-only flags fail before Podman can build or push`(setting: String) {
@@ -153,6 +155,23 @@ class ContainerEngineTests : AbstractPluginTest() {
         assertTrue(result.output.contains("Buildx options require Docker"), result.output)
         assertTrue(result.output.contains("Remove ${setting.substringBefore(' ')} from docker"), result.output)
         assertTrue(result.output.contains("-PcontainerEngine=docker"))
+        assertNull(result.task(":dockerPrepare"))
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["'linux/amd64', 'linux/arm64'", "'linux/amd64,linux/arm64'", "''"])
+    fun `Podman rejects multiple or blank targets before staging`(targets: String) {
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = 'demo'
+                platform = [$targets]
+            }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("docker", "-PcontainerEngine=podman").buildAndFail()
+        assertTrue(result.output.contains("Podman builds support one platform"), result.output)
         assertNull(result.task(":dockerPrepare"))
     }
 
@@ -183,11 +202,14 @@ class ContainerEngineTests : AbstractPluginTest() {
     fun `status output distinguishes stopped missing and failed inspections`() {
         assertEquals("STOPPED", runningStatus(inspectValue(CommandOutput(0, "false", ""), "demo")))
         assertNull(inspectValue(CommandOutput(1, "", "Error: No such object: demo"), "demo"))
+        assertNull(inspectValue(CommandOutput(125, "", "Error: no such container \"demo\""), "demo"))
         val unavailable = CommandOutput(1, "", "Cannot connect to engine")
         val failure = assertThrows(GradleException::class.java) { inspectValue(unavailable, "demo") }
         assertTrue(failure.message!!.contains(unavailable.stderr))
         assertThrows(GradleException::class.java) { runningStatus("unknown") }
         assertFalse(networkStatus("none", null).contains("null"))
+        assertEquals("runs with 'pasta' network mode.", networkStatus("pasta", null, isPodman = true))
+        assertEquals("runs with 'default' network mode.", networkStatus("default", null, isPodman = true))
     }
 
     @Test

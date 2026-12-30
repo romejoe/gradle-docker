@@ -55,6 +55,14 @@ internal data class RunOptions(
     }
 }
 
+internal fun ContainerEngine.containerInspectCommand(name: String, format: String): List<String> =
+    if (isPodman) command("container", "inspect", "--format=$format", name)
+    else command("inspect", "--format=$format", name)
+
+/** Podman's --ignore suppresses only missing containers. Other failures retain their exit status. */
+internal fun ContainerEngine.cleanupCommand(operation: String, name: String): List<String> =
+    if (isPodman) command(operation, "--ignore", name) else command(operation, name)
+
 /** A missing container is expected after --rm. Other failures must not look like a stopped container. */
 internal fun inspectValue(result: CommandOutput, name: String): String? {
     if (result.exitCode == 0 && result.stdout.isNotBlank()) return result.stdout
@@ -71,9 +79,9 @@ internal fun runningStatus(value: String?): String = when (value) {
     else -> throw GradleException("Unexpected container running state '$value'.")
 }
 
-internal fun networkStatus(mode: String?, configured: String?): String = when {
+internal fun networkStatus(mode: String?, configured: String?, isPodman: Boolean = false): String = when {
     mode == null -> "was not found."
-    mode == "default" -> "has default network configuration (bridge)."
+    mode == "default" && !isPodman -> "has default network configuration (bridge)."
     mode == configured -> "is configured to run with '$configured' network mode."
     configured == null -> "runs with '$mode' network mode."
     else -> "runs with '$mode' network mode instead of the configured '$configured'."

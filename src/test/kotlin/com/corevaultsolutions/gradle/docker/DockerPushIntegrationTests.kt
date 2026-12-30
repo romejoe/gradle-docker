@@ -143,40 +143,4 @@ class DockerPushIntegrationTests : AbstractDockerTest() {
 
     private fun readMetadata(taskSuffix: String): Map<*, *> =
         JsonSlurper().parse(file("build/docker/metadata-$taskSuffix.json")) as Map<*, *>
-
-    private fun startRegistry(): String {
-        // Docker Desktop's daemon has its own loopback interface inside its Linux VM.
-        // Bind there on an OS-assigned port, with no listener on external interfaces.
-        val name = container()
-        docker(
-            "run", "-d", "--rm", "--name", name, "--network", "host",
-            "-e", "REGISTRY_HTTP_ADDR=127.0.0.1:0",
-            "-e", "REGISTRY_HTTP_DEBUG_ADDR=127.0.0.1:0",
-            "-e", "REGISTRY_LOG_LEVEL=info",
-            "registry:3",
-        )
-        val listening = Regex("listening on (127[.]0[.]0[.]1:[0-9]+)")
-        repeat(30) {
-            val logs = docker("logs", name)
-            listening.find(logs)?.let { return it.groupValues[1] }
-            Thread.sleep(200)
-        }
-        error("Registry did not start: ${docker("logs", name)}")
-    }
-
-    private fun manifestDigest(registry: String, tag: String): String {
-        // Fetch the manifest by tag and hash the bytes independently of the plugin's docker inspect.
-        val formats = listOf(
-            "application/vnd.oci.image.manifest.v1+json",
-            "application/vnd.oci.image.index.v1+json",
-            "application/vnd.docker.distribution.manifest.v2+json",
-            "application/vnd.docker.distribution.manifest.list.v2+json",
-        )
-        docker(
-            "exec", testId, "wget", "-q", "-O", "/tmp/manifest",
-            "--header", "Accept: ${formats.joinToString(", ")}",
-            "http://$registry/v2/$testId/manifests/$tag",
-        )
-        return "sha256:" + docker("exec", testId, "sha256sum", "/tmp/manifest").substringBefore(' ')
-    }
 }

@@ -15,43 +15,9 @@
  */
 package com.corevaultsolutions.gradle.docker
 
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Tag
-import java.util.UUID
 
-/** Only dockerTest runs these fixtures. Every test owns its own names, even on a shared daemon. */
 @Tag("docker")
-abstract class AbstractDockerTest : AbstractPluginTest() {
-    protected val testId = "gradle-docker-${UUID.randomUUID()}"
-    protected val alpine = "alpine:3.22"
-    private val images = mutableSetOf<String>()
-    private val containers = mutableSetOf<String>()
-
-    protected fun image(reference: String = testId): String = reference.also { images.add(it) }
-
-    protected fun container(): String = testId.also { containers.add(it) }
-
-    protected fun docker(vararg args: String): String {
-        val process = ProcessBuilder("docker", *args)
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
-        check(process.waitFor() == 0) { "docker ${args.joinToString(" ")} failed: $output" }
-        return output
-    }
-
-    @AfterEach
-    fun cleanUpDocker() {
-        // A test may already have removed its container, or failed before creating the image.
-        for (name in containers) {
-            if (docker("ps", "-aq", "--filter", "name=^/$name$").isNotEmpty()) {
-                docker("rm", "-fv", name)
-            }
-        }
-        for (tag in images) {
-            if (docker("image", "ls", "-q", tag).isNotEmpty()) {
-                docker("image", "rm", tag)
-            }
-        }
-    }
+abstract class AbstractDockerTest : AbstractContainerTest("docker") {
+    protected fun docker(vararg args: String): String = cli(*args)
 }

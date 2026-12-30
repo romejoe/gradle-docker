@@ -14,15 +14,12 @@ CoreVault Docker Gradle Plugin
 > coverage, but they currently have less production usage and less real-world
 > validation than the main `docker` plugin.
 
-This repository provides three Gradle plugins for working with Docker containers:
-- `com.corevaultsolutions.docker`: adds basic tasks for building and pushing
-  docker images based on a simple configuration block that specifies the image
-  name, the Dockerfile, task dependencies, and any additional file resources
-  required for the Docker build.
-- `com.corevaultsolutions.docker-compose`: adds a task for populating placeholders in a
-  docker-compose template file with image versions resolved from dependencies.
-- `com.corevaultsolutions.docker-run`: adds tasks for starting, stopping, statusing and
-  cleaning up a named container based on a specified image.
+This repository provides three Gradle plugins for Docker and Podman.
+
+- `com.corevaultsolutions.docker` builds, tags and pushes images.
+- `com.corevaultsolutions.docker-compose` starts and stops Compose services.
+  It can also generate a Compose file from a template and resolved dependencies.
+- `com.corevaultsolutions.docker-run` starts, inspects, stops and removes a named container.
 
 The plugins are compatible with Gradle 8.14+ and Gradle 9.x and are compatible
 with the Gradle configuration cache. See the [roadmap](ROADMAP.md) for planned
@@ -31,8 +28,8 @@ features and the [contribution guide](CONTRIBUTING.md) for build and test comman
 Choosing a container engine
 ---------------------------
 
-Docker is the default. In the 0.44.0 development version, each plugin reads
-the same Gradle property, `containerEngine`. Run and Compose work independently
+Docker is the default. Each plugin reads the same Gradle property,
+`containerEngine`. Run and Compose work independently
 of the image plugin. Keep the same plugin IDs, task names and DSL blocks.
 
 ```sh
@@ -47,12 +44,42 @@ accepts `docker`, `podman` or an absolute path to either executable, including
 Windows `.exe`, `.cmd` and `.bat` launchers. Pass the executable alone, without
 flags. Tasks such as `help` and `generateDockerCompose` need no running engine.
 
-**Podman is a preview in 0.44.0.** The plugins route commands to the selected
-CLI. Buildx settings require Docker. If you use a `Containerfile`, set
-`dockerfile = file("Containerfile")` explicitly. Push metadata still uses
-Docker's repository digest inspection. Automatic `Containerfile` discovery,
-native Podman push digests and live rootless testing are planned for
-[0.45.0](ROADMAP.md#0450--native-podman-support).
+### Native Podman in 0.45.0 (in development)
+
+Install [Podman](https://podman.io/docs/installation) and run `podman info`
+as the same user who runs Gradle. The integration suite runs on Linux with
+rootless Podman and `podman-compose`. Docker Desktop and a Docker daemon are
+unnecessary for this setup.
+
+With the image plugin applied, this example builds from the project directory
+and publishes a single tag. Replace the registry and repository with your own
+and authenticate with `podman login` if required.
+
+```kotlin
+// build.gradle.kts
+docker {
+    imageName = "registry.example.com/team/app:local"
+    contextDir = projectDir
+    tags = setOf("rc")
+}
+```
+
+```sh
+./gradlew -PcontainerEngine=podman dockerPushRc
+```
+
+The plugin uses the file set by `dockerfile` first. Otherwise it looks for
+`Dockerfile`, then `Containerfile` with Podman selected. It searches the context
+root for direct builds and the Gradle project directory for staged builds.
+Staging copies the selected file to `build/docker/Dockerfile`. To share a
+`Containerfile` with Docker, set `dockerfile = file("Containerfile")` explicitly.
+
+Podman targets the host platform by default. To select one platform, use
+`platform = setOf("linux/amd64")` in Kotlin or `platform = ['linux/amd64']`
+in Groovy. Remove Docker Buildx settings such as `buildx`, `builder`, `load`,
+`push`, `sbom`, `sbomGenerator` and `provenanceMode` when switching to Podman.
+Use the `dockerPush` or `dockerPush<tag>` tasks to publish. Multi-platform
+Podman builds and attestations are on the [roadmap](ROADMAP.md).
 
 Docker Plugin
 -------------
@@ -118,7 +145,7 @@ docker {
 
 In direct mode, `dockerPrepare` and `dockerClean` are skipped even if requested
 explicitly. Keep the context outside the plugin's reserved `build/docker`
-directory. The project root may contain that directory. Classic and Buildx pushes
+directory. The project root may contain that directory. All three push modes
 write `metadata-<taskName>.json` under the applying project's `build/docker`,
 respecting a custom Gradle build directory. A later staged build clears this
 directory, so keep source files elsewhere.
@@ -154,8 +181,8 @@ in sync with the Docker rules. With Podman selected, the plugin checks for
   the project version (`project.version`) is always created in addition to these.
 - `tag` (optional) a tag to create under a specified task name: `tag 'taskName', 'value'`.
 - `contextDir` (optional) a `File` pointing to an existing directory. Omit it to stage inputs.
-- `dockerfile` (optional) a `File` selecting the Dockerfile. Defaults to `Dockerfile` in
-  the context root in direct mode and in the project directory in staged mode.
+- `dockerfile` (optional) a `File` selecting the build file. The default is
+  `Dockerfile` with a fallback to `Containerfile` for Podman.
 - `dependsOn` (optional) tasks to run before building, including Buildx pushes.
 - `files` (staged mode only) an argument list of files to be included in the Docker build context,
   evaluated per `Project#files`. For example, `files tasks.distTar.outputs` adds the TAR/TGZ
@@ -179,7 +206,7 @@ docker {
 - `target` (optional) the multi-stage Docker build target passed as `--target`; defaults to none.
 - `network` (optional) the network mode for the build (`--network`); defaults to none.
 - `buildx` (optional) whether to use `docker buildx` for cross-platform builds; defaults to `false`.
-- `platform` (optional) a set of platforms for buildx to target; defaults to empty.
+- `platform` (optional) one target for Podman or a set of targets for Docker Buildx.
 - `builder` (optional) the buildx builder to use; defaults to `null`.
 - `load` (optional) whether buildx should add `--load` (load into the local repository); `false`.
 - `push` (optional) whether buildx should add `--push` (push to the remote registry); `false`.
@@ -219,6 +246,13 @@ publishes both `:rc` and `:1.2.3`.
 
 When `buildx = true`, generated `dockerPush<tag>` tasks run `docker buildx build --push`
 for the final tag and write Docker build metadata to `build/docker/metadata-<taskName>.json`.
+
+With Podman, `dockerPushRc` runs `podman build`, `podman tag` and
+[`podman push --digestfile`](https://docs.podman.io/en/latest/markdown/podman-push.1.html#digestfile-digestfile).
+The plugin writes `image.name` (the final tagged reference) and
+`containerimage.digest` (the registry digest, such as `sha256:…`) to
+`build/docker/metadata-Rc.json`. It rejects a missing or malformed digest.
+Classic Docker pushes retain the `repository@sha256:…` format from image inspection.
 
 **Examples**
 
@@ -338,6 +372,18 @@ resolved. The `dockerComposeUp`/`dockerComposeDown` tasks bring the services up
 over either default. Set `composeCommand = 'docker compose'` for Docker Compose
 v2. The plugin splits this setting on whitespace.
 
+[`podman compose`](https://docs.podman.io/en/latest/markdown/podman-compose.1.html)
+delegates to an external provider. On Ubuntu 24.04, install it with
+`sudo apt-get install podman-compose`. To select this provider when several are
+installed, set `PODMAN_COMPOSE_PROVIDER` in the shell that runs Gradle.
+
+```sh
+export PODMAN_COMPOSE_PROVIDER=podman-compose
+podman compose version
+./gradlew -PcontainerEngine=podman dockerComposeUp
+./gradlew -PcontainerEngine=podman dockerComposeDown
+```
+
 > **Execution order:** `dockerComposeUp`/`dockerComposeDown` operate directly on
 > `dockerComposeFile` and are intentionally **not** wired to depend on
 > `generateDockerCompose` — this lets you bring up an existing, hand-written
@@ -353,12 +399,13 @@ plugins {
 }
 ```
 
-Use the `dockerRun` block to configure the container:
+Use the `dockerRun` block to configure the container. Fully qualified image
+names work without a short-name lookup.
 
 ```gradle
 dockerRun {
     name = 'my-container'
-    image = 'busybox'
+    image = 'docker.io/library/busybox:latest'
     network = 'bridge'
     volumes 'hostvolume': '/containervolume'
     ports '7080:5000'
@@ -369,6 +416,11 @@ dockerRun {
     clean = false
 }
 ```
+
+With Podman selected, `dockerRun` runs `dockerRunStatus` automatically.
+A stopped or automatically removed container reports `STOPPED`.
+`dockerNetworkModeStatus` reports the observed network mode. Podman stop and
+removal tolerate an absent container. Connection errors fail the task.
 
 **Docker Run Configuration Parameters**
 - `name` the container name (property: `name = '...'`).

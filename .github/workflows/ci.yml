@@ -52,6 +52,40 @@ jobs:
       - name: Exercise Docker and a disposable registry
         run: ./gradlew dockerTest --stacktrace
 
+  podman:
+    name: Rootless Podman integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Podman and its Compose provider
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman podman-compose uidmap slirp4netns
+      - name: Exercise rootless Podman without a Docker fallback
+        run: |
+          export DOCKER_HOST="unix://$RUNNER_TEMP/no-docker.sock"
+          mkdir "$RUNNER_TEMP/no-docker"
+          printf '%s\n' '#!/bin/sh' 'touch "$RUNNER_TEMP/docker-invoked"' 'exit 127' > "$RUNNER_TEMP/no-docker/docker"
+          chmod +x "$RUNNER_TEMP/no-docker/docker"
+          ln -s docker "$RUNNER_TEMP/no-docker/docker-compose"
+          export PATH="$RUNNER_TEMP/no-docker:$PATH"
+          podman version
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          podman compose version
+          ./gradlew podmanTest --stacktrace
+          test ! -e "$RUNNER_TEMP/docker-invoked"
+
   cross-gradle-compile:
     name: Compile against Gradle ${{ matrix.gradle }}
     runs-on: ubuntu-latest

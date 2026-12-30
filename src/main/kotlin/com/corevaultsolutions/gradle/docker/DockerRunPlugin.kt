@@ -110,7 +110,7 @@ abstract class DockerContainerTask(@get:Internal protected val operations: ExecO
     internal fun engine(): ContainerEngine = ContainerEngine.parse(containerEngine.get())
 
     protected fun inspect(name: String, format: String): String? {
-        val result = operations.captureCommand(engine().command("inspect", "--format=$format", name))
+        val result = operations.captureCommand(engine().containerInspectCommand(name, format))
         return inspectValue(result, name)
     }
 }
@@ -175,7 +175,8 @@ abstract class DockerContainerCommandTask @Inject constructor(
 
     @TaskAction
     fun run() {
-        operations.runCommand(engine().command(dockerCommand.get(), requiredName()), ignoreExitValue = true)
+        val engine = engine()
+        operations.runCommand(engine.cleanupCommand(dockerCommand.get(), requiredName()), ignoreExitValue = !engine.isPodman)
     }
 }
 
@@ -201,6 +202,8 @@ abstract class DockerNetworkModeStatusTask @Inject constructor(
     fun check() {
         val name = requiredName()
         val mode = inspect(name, "{{.HostConfig.NetworkMode}}")
-        logger.lifecycle("${engine().displayName} container '$name' ${networkStatus(mode, configuredNetwork.orNull)}")
+        val engine = engine()
+        val status = networkStatus(mode, configuredNetwork.orNull, engine.isPodman)
+        logger.lifecycle("${engine.displayName} container '$name' $status")
     }
 }

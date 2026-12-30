@@ -55,7 +55,7 @@ class CoreVaultDockerPlugin @Inject constructor(
         val tasks: DockerTaskProviders,
     ) {
         val imageName: String get() = ext.imageName!!
-        val engine = project.providers.containerEngine().map { ContainerEngine.parse(it) }
+        val engine = ext.engine
         val dockerDependencies = ext.getDependencies()
         val outputDir = project.layout.buildDirectory.dir("docker").get().asFile
         val directDir = ext.contextDir
@@ -195,8 +195,7 @@ class CoreVaultDockerPlugin @Inject constructor(
         tasks.prepare.configure { prepare ->
             prepare.dependsOn(tasks.clean)
             prepare.with(context.ext.copySpec)
-            val dockerfileName = context.dockerfile.name
-            prepare.from(context.dockerfile).rename { name: String -> name.replace(dockerfileName, "Dockerfile") }
+            prepare.from(context.dockerfile) { source -> source.rename { _: String -> "Dockerfile" } }
             prepare.into(context.outputDir)
         }
     }
@@ -274,15 +273,16 @@ class CoreVaultDockerPlugin @Inject constructor(
         tagSubTask: TaskProvider<ContainerExec>,
         taskName: String,
         tag: ImageTag,
-    ): TaskProvider<ContainerExec> =
-        context.project.tasks.register("dockerPush$taskName", ContainerExec::class.java) { task ->
+    ): TaskProvider<ImagePush> =
+        context.project.tasks.register("dockerPush$taskName", ImagePush::class.java) { task ->
             val displayName = tag.displayName
             val finalTag = tag.target(context.imageName)
             task.group = "Docker"
             task.description = "Pushes the Docker image with tag '$displayName'"
             val metadataFile = context.outputDir.resolve("metadata-$taskName.json")
             val ext = context.ext
-            task.outputs.file(metadataFile).withPropertyName("imageMetadata")
+            task.imageName.set(finalTag)
+            task.imageMetadata.set(metadataFile)
             task.doNotTrackState("A registry push must run even when local metadata exists")
 
             // The version tag is historically included even when the project has no version.
@@ -304,14 +304,18 @@ class CoreVaultDockerPlugin @Inject constructor(
                 task.doFirst { prepareMetadataFile(metadataFile) }
             }
             if (ext.buildx) {
+                task.mode.set(PushMode.BUILDX)
                 configureImageBuild(task, context, finalTag, metadataFile)
             } else {
+                val engine = context.engine.get()
                 task.setWorkingDir(context.workingDir)
-                task.commandLine(context.engine.get().command("push", finalTag))
                 task.dependsOn(tagSubTask)
-                task.doLast { completed ->
-                    val output = (completed as ContainerExec).inspect("--format", "{{index .RepoDigests 0}}", finalTag)
-                    metadataFile.writeText(imageMetadata(finalTag, pushedDigest(finalTag, output)))
+                if (engine.isPodman) {
+                    task.mode.set(PushMode.PODMAN)
+                    task.commandLine(engine.command("push", "--digestfile", task.digestFile.absolutePath, finalTag))
+                } else {
+                    task.mode.set(PushMode.DOCKER)
+                    task.commandLine(engine.command("push", finalTag))
                 }
             }
         }
