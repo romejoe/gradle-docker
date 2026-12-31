@@ -31,10 +31,6 @@ import org.junit.jupiter.api.Test
  */
 class CoreVaultDockerPluginKotlinDslTests : AbstractPluginTest() {
 
-    /** The Kotlin DSL build script for the test project (instead of the Groovy `build.gradle`). */
-    private val buildFileKts: java.io.File
-        get() = file("build.gradle.kts")
-
     // -------------------------------------------------------------------------
     // docker plugin (no Docker daemon required)
     // -------------------------------------------------------------------------
@@ -102,62 +98,6 @@ class CoreVaultDockerPluginKotlinDslTests : AbstractPluginTest() {
     }
 
     // -------------------------------------------------------------------------
-    // docker plugin (Docker daemon required)
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun `creates a docker container with default configuration (kotlin dsl)`() {
-        assumeDockerAvailable()
-        val id = "kts1"
-        file("Dockerfile").writeText("FROM alpine:3.2\nMAINTAINER $id\n")
-        buildFileKts.writeText(
-            """
-            plugins {
-                id("com.corevaultsolutions.docker")
-            }
-            docker {
-                imageName = "$id"
-            }
-            """.trimIndent(),
-        )
-        val result = gradleRunner("docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertTrue(exec("docker", "inspect", "--format", "{{.Author}}", id).trim() == id)
-        execCond("docker", "rmi", "-f", id)
-    }
-
-    @Test
-    fun `labels and build args applied via kotlin dsl`() {
-        assumeDockerAvailable()
-        val id = "kts7"
-        file("Dockerfile").writeText(
-            """
-            FROM alpine:3.2
-            ARG BUILD_ARG_NO_DEFAULT
-            ENV ENV_BUILD_ARG_NO_DEFAULT ${'$'}BUILD_ARG_NO_DEFAULT
-            """.trimIndent(),
-        )
-        buildFileKts.writeText(
-            """
-            plugins {
-                id("com.corevaultsolutions.docker")
-            }
-            docker {
-                imageName = "$id"
-                labels["test-label"] = "test-value"
-                buildArgs = mapOf("BUILD_ARG_NO_DEFAULT" to "gradleBuildArg")
-            }
-            """.trimIndent(),
-        )
-        val result = gradleRunner("docker").build()
-        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
-        assertTrue(exec("docker", "inspect", "--format", "{{.Config.Labels}}", id).contains("test-label:test-value"))
-        assertTrue(exec("docker", "inspect", "--format", "{{.Config.Env}}", id).contains("ENV_BUILD_ARG_NO_DEFAULT=gradleBuildArg"))
-        execCond("docker", "rmi", "-f", id)
-    }
-
-    // -------------------------------------------------------------------------
     // docker-compose plugin (no daemon required; resolves deps from Maven Central)
     // -------------------------------------------------------------------------
 
@@ -193,6 +133,60 @@ class CoreVaultDockerPluginKotlinDslTests : AbstractPluginTest() {
         assertTrue(composeText.contains("repository/service1:17.0"))
         assertTrue(composeText.contains("image: 'snapshot.docker.registry/current-service:1.0.0'"))
     }
+}
+
+class DockerKotlinDslIntegrationTests : AbstractDockerTest() {
+    // -------------------------------------------------------------------------
+    // docker plugin (Docker daemon required)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `builds an image with default configuration (kotlin dsl)`() {
+        val id = image()
+        file("Dockerfile").writeText("FROM scratch\nLABEL fixture=$id\n")
+        buildFileKts.writeText(
+            """
+            plugins {
+                id("com.corevaultsolutions.docker")
+            }
+            docker {
+                imageName = "$id"
+            }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("docker").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPrepare")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+        assertEquals(id, docker("image", "inspect", "--format", "{{.Config.Labels.fixture}}", id))
+    }
+
+    @Test
+    fun `labels and build args applied via kotlin dsl`() {
+        val id = image()
+        file("Dockerfile").writeText(
+            """
+            FROM scratch
+            ARG BUILD_ARG_NO_DEFAULT
+            ENV ENV_BUILD_ARG_NO_DEFAULT=${'$'}BUILD_ARG_NO_DEFAULT
+            """.trimIndent(),
+        )
+        buildFileKts.writeText(
+            """
+            plugins {
+                id("com.corevaultsolutions.docker")
+            }
+            docker {
+                imageName = "$id"
+                labels["test-label"] = "test-value"
+                buildArgs = mapOf("BUILD_ARG_NO_DEFAULT" to "gradleBuildArg")
+            }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("docker").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+        assertTrue(docker("image", "inspect", "--format", "{{.Config.Labels}}", id).contains("test-label:test-value"))
+        assertTrue(docker("image", "inspect", "--format", "{{.Config.Env}}", id).contains("ENV_BUILD_ARG_NO_DEFAULT=gradleBuildArg"))
+    }
 
     // -------------------------------------------------------------------------
     // docker-run plugin (Docker daemon required)
@@ -200,29 +194,28 @@ class CoreVaultDockerPluginKotlinDslTests : AbstractPluginTest() {
 
     @Test
     fun `can run, status, and stop a container (kotlin dsl)`() {
-        assumeDockerAvailable()
+        val name = container()
         buildFileKts.writeText(
             """
             plugins {
                 id("com.corevaultsolutions.docker-run")
             }
             dockerRun {
-                name = "bar-kts"
-                image = "alpine:3.2"
-                ports("8080")
+                name = "$name"
+                image = "$alpine"
                 command("sleep", "1000")
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerRemoveContainer", "dockerRun", "dockerRunStatus", "dockerStop").build()
+        val result = gradleRunner("dockerRun", "dockerRunStatus", "dockerStop").build()
         val offline = gradleRunner("dockerRunStatus", "dockerRemoveContainer").build()
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRun")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerRunStatus")?.outcome)
-        assertTrue(result.output.contains("Docker container 'bar-kts' is RUNNING."))
+        assertTrue(result.output.contains("Docker container '$name' is RUNNING."))
         assertEquals(TaskOutcome.SUCCESS, result.task(":dockerStop")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, offline.task(":dockerRunStatus")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, offline.task(":dockerRemoveContainer")?.outcome)
-        assertTrue(offline.output.contains("Docker container 'bar-kts' is STOPPED."))
+        assertTrue(offline.output.contains("Docker container '$name' is STOPPED."))
     }
 }

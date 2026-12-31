@@ -23,10 +23,13 @@ import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.MapProperty
-import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
 
 /**
  * Generates a docker-compose file from a template, substituting `{{group:name}}` tokens with the
@@ -36,6 +39,7 @@ import org.gradle.api.tasks.TaskAction
  * template/output files) rather than read from the project at execution time, so the task is
  * compatible with the Gradle configuration cache (it never holds a `Configuration` or `Project`).
  */
+@DisableCachingByDefault(because = "The rendered Compose file can contain private template values")
 abstract class GenerateDockerCompose : DefaultTask() {
 
     /** `{{group:name}}` -> version, derived from the resolved `docker` configuration at wiring time. */
@@ -49,6 +53,7 @@ abstract class GenerateDockerCompose : DefaultTask() {
     // @InputFiles (not @InputFile) so a configured-but-missing template doesn't fail snapshotting;
     // the friendly "Could not find" error is raised in the task action instead.
     @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
     abstract val templateFile: RegularFileProperty
 
     @get:OutputFile

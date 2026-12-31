@@ -29,7 +29,11 @@ open class DockerExtension(val project: Project) {
 
     companion object {
         private const val DEFAULT_DOCKERFILE_PATH = "Dockerfile"
+        private const val DEFAULT_CONTAINERFILE_PATH = "Containerfile"
     }
+
+    private val engineSetting = project.providers.containerEngine()
+    internal val engine = engineSetting.map { ContainerEngine.parse(it) }
 
     var secrets: MutableList<String> = mutableListOf()
 
@@ -40,13 +44,20 @@ open class DockerExtension(val project: Project) {
             return name
         }
 
+    /** Use this existing directory directly. A null value selects staging under build/docker. */
+    var contextDir: File? = null
+        set(value) {
+            field = value?.let { project.file(it) }
+        }
+
     @set:JvmName("setDockerfileProperty")
     var dockerfile: File? = null
         set(value) {
-            value?.let {
-                check(it.exists() && it.isFile) { "Specified Dockerfile must be an existing file: $it" }
+            field = value?.let {
+                val file = project.file(it)
+                check(file.isFile) { "Specified Dockerfile must be an existing file: $file" }
+                file
             }
-            field = value
         }
     private var dockerComposeTemplate: String = "docker-compose.yml.template"
     private var dockerComposeFile: String = "docker-compose.yml"
@@ -85,7 +96,9 @@ open class DockerExtension(val project: Project) {
     var resolvedDockerComposeFile: File? = null
         private set
 
-    val copySpec: CopySpec = project.copySpec()
+    // Detect staging requests in either DSL order without resolving task outputs or inspecting Gradle internals.
+    private val stagingSpec = lazy { project.copySpec() }
+    val copySpec: CopySpec by stagingSpec
 
     /**
      * The full set of tags to apply, always including the project version (matching the original
@@ -127,11 +140,42 @@ open class DockerExtension(val project: Project) {
         provenanceMode = mode
     }
 
-
     fun resolvePathsAndValidate() {
-        resolvedDockerfile = dockerfile ?: project.file(DEFAULT_DOCKERFILE_PATH)
+        val direct = contextDir
+        val directory = direct ?: project.projectDir
+        if (direct != null) {
+            check(!stagingSpec.isInitialized()) {
+                "docker.contextDir cannot be combined with files or copySpec. " +
+                    "Use dependsOn for producer tasks and COPY their original output paths, or omit contextDir to stage files."
+            }
+            check(direct.isDirectory) { "docker.contextDir must be an existing directory: $direct" }
+        }
+        val selected = dockerfile ?: defaultBuildFile(directory)
+        if (direct != null) {
+            check(selected.isFile) {
+                if (engine.get().isPodman) {
+                    "No Dockerfile or Containerfile found in $direct. Add one or set dockerfile explicitly."
+                } else {
+                    "No Dockerfile found at $selected. Add a Dockerfile to contextDir or set dockerfile explicitly."
+                }
+            }
+        }
+        resolvedDockerfile = selected
         resolvedDockerComposeFile = project.file(dockerComposeFile)
         resolvedDockerComposeTemplate = project.file(dockerComposeTemplate)
+    }
+
+    private fun defaultBuildFile(directory: File): File {
+        val docker = directory.resolve(DEFAULT_DOCKERFILE_PATH)
+        if (docker.isFile) return docker
+        val container = directory.resolve(DEFAULT_CONTAINERFILE_PATH)
+        // Discovery runs during project configuration, including for help and template generation.
+        // Leave validation to tasks that actually need the CLI.
+        return if (container.isFile && ContainerEngine.parseOrNull(engineSetting.get())?.isPodman == true) {
+            container
+        } else {
+            docker
+        }
     }
 
     private fun validateProvenanceMode(mode: String) {

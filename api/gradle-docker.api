@@ -1,0 +1,183 @@
+public final class com/corevaultsolutions/gradle/docker/CoreVaultDockerPlugin : org/gradle/api/Plugin {
+	public static final field Companion Lcom/corevaultsolutions/gradle/docker/CoreVaultDockerPlugin$Companion;
+	public fun <init> (Lorg/gradle/api/component/SoftwareComponentFactory;)V
+	public synthetic fun apply (Ljava/lang/Object;)V
+	public fun apply (Lorg/gradle/api/Project;)V
+}
+
+public final class com/corevaultsolutions/gradle/docker/CoreVaultDockerPlugin$Companion {
+}
+
+public class com/corevaultsolutions/gradle/docker/DockerComposeExtension {
+	public fun <init> (Lorg/gradle/api/Project;)V
+	public final fun dockerComposeFile (Ljava/lang/Object;)V
+	public final fun getComposeCommand ()Ljava/lang/String;
+	public final fun getDockerComposeFile ()Ljava/io/File;
+	public final fun getTemplate ()Ljava/io/File;
+	public final fun getTemplateTokens ()Ljava/util/Map;
+	public final fun setComposeCommand (Ljava/lang/String;)V
+	public final fun setDockerComposeFile (Ljava/io/File;)V
+	public final fun setTemplate (Ljava/io/File;)V
+	public final fun template (Ljava/lang/Object;)V
+	public final fun templateToken (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun templateTokens (Ljava/util/Map;)V
+}
+
+public final class com/corevaultsolutions/gradle/docker/DockerComposePlugin : org/gradle/api/Plugin {
+	public fun <init> ()V
+	public synthetic fun apply (Ljava/lang/Object;)V
+	public fun apply (Lorg/gradle/api/Project;)V
+}
+
+public abstract class com/corevaultsolutions/gradle/docker/DockerContainerCommandTask : com/corevaultsolutions/gradle/docker/DockerContainerTask {
+	public fun <init> (Lorg/gradle/process/ExecOperations;)V
+	public abstract fun getDockerCommand ()Lorg/gradle/api/provider/Property;
+	public final fun run ()V
+}
+
+public abstract class com/corevaultsolutions/gradle/docker/DockerContainerTask : org/gradle/api/DefaultTask {
+	public fun <init> (Lorg/gradle/process/ExecOperations;)V
+	public abstract fun getContainerEngine ()Lorg/gradle/api/provider/Property;
+	public abstract fun getContainerName ()Lorg/gradle/api/provider/Property;
+	protected final fun getOperations ()Lorg/gradle/process/ExecOperations;
+	protected final fun inspect (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+	protected final fun requiredName ()Ljava/lang/String;
+}
+
+public class com/corevaultsolutions/gradle/docker/DockerExtension {
+	public static final field Companion Lcom/corevaultsolutions/gradle/docker/DockerExtension$Companion;
+	public fun <init> (Lorg/gradle/api/Project;)V
+	public final fun dependsOn ([Lorg/gradle/api/Task;)V
+	public final fun files ([Ljava/lang/Object;)Lorg/gradle/api/file/CopySpec;
+	public final fun getAllTags ()Ljava/util/Set;
+	public final fun getBuildArgs ()Ljava/util/Map;
+	public final fun getBuilder ()Ljava/lang/String;
+	public final fun getBuildx ()Z
+	public final fun getContextDir ()Ljava/io/File;
+	public final fun getCopySpec ()Lorg/gradle/api/file/CopySpec;
+	public final fun getDependencies ()Ljava/util/Set;
+	public final fun getDockerfile ()Ljava/io/File;
+	public final fun getImageName ()Ljava/lang/String;
+	public final fun getLabels ()Ljava/util/HashMap;
+	public final fun getLoad ()Z
+	public final fun getNamedTags ()Ljava/util/HashMap;
+	public final fun getNetwork ()Ljava/lang/String;
+	public final fun getNoCache ()Z
+	public final fun getPlatform ()Ljava/util/Set;
+	public final fun getProject ()Lorg/gradle/api/Project;
+	public final fun getProvenanceMode ()Ljava/lang/String;
+	public final fun getPull ()Z
+	public final fun getPush ()Z
+	public final fun getResolvedDockerComposeFile ()Ljava/io/File;
+	public final fun getResolvedDockerComposeTemplate ()Ljava/io/File;
+	public final fun getResolvedDockerfile ()Ljava/io/File;
+	public final fun getSbom ()Z
+	public final fun getSbomGenerator ()Ljava/lang/String;
+	public final fun getSecrets ()Ljava/util/List;
+	public final fun getTags ()Ljava/util/Set;
+	public final fun getTarget ()Ljava/lang/String;
+	public final fun provenance (Ljava/lang/String;)V
+	public final fun resolvePathsAndValidate ()V
+	public final fun setBuildArgs (Ljava/util/Map;)V
+	public final fun setBuilder (Ljava/lang/String;)V
+	public final fun setBuildx (Z)V
+	public final fun setContextDir (Ljava/io/File;)V
+	public final fun setDockerComposeFile (Ljava/lang/String;)V
+	public final fun setDockerComposeTemplate (Ljava/lang/String;)V
+	public final fun setDockerfile (Ljava/io/File;)V
+	public final fun setDockerfileProperty (Ljava/io/File;)V
+	public final fun setImageName (Ljava/lang/String;)V
+	public final fun setLabels (Ljava/util/HashMap;)V
+	public final fun setLoad (Z)V
+	public final fun setNamedTags (Ljava/util/HashMap;)V
+	public final fun setNetwork (Ljava/lang/String;)V
+	public final fun setNoCache (Z)V
+	public final fun setPlatform (Ljava/util/Set;)V
+	public final fun setProvenanceMode (Ljava/lang/String;)V
+	public final fun setPull (Z)V
+	public final fun setPush (Z)V
+	public final fun setSbom (Z)V
+	public final fun setSbomGenerator (Ljava/lang/String;)V
+	public final fun setSecrets (Ljava/util/List;)V
+	public final fun setTags (Ljava/util/Set;)V
+	public final fun setTarget (Ljava/lang/String;)V
+	public final fun tag (Ljava/lang/String;Ljava/lang/String;)V
+}
+
+public final class com/corevaultsolutions/gradle/docker/DockerExtension$Companion {
+}
+
+public abstract class com/corevaultsolutions/gradle/docker/DockerNetworkModeStatusTask : com/corevaultsolutions/gradle/docker/DockerContainerTask {
+	public fun <init> (Lorg/gradle/process/ExecOperations;)V
+	public final fun check ()V
+	public abstract fun getConfiguredNetwork ()Lorg/gradle/api/provider/Property;
+}
+
+public class com/corevaultsolutions/gradle/docker/DockerRunExtension {
+	public fun <init> ()V
+	public final fun arguments ([Ljava/lang/String;)V
+	public final fun command ([Ljava/lang/String;)V
+	public final fun env (Ljava/util/Map;)V
+	public final fun getArguments ()Ljava/util/List;
+	public final fun getClean ()Z
+	public final fun getCommand ()Ljava/util/List;
+	public final fun getDaemonize ()Z
+	public final fun getEnv ()Ljava/util/Map;
+	public final fun getIgnoreExitValue ()Z
+	public final fun getImage ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getNetwork ()Ljava/lang/String;
+	public final fun getPorts ()Ljava/util/Set;
+	public final fun getVolumes ()Ljava/util/Map;
+	public final fun ports ([Ljava/lang/String;)V
+	public final fun setArguments (Ljava/util/List;)V
+	public final fun setClean (Z)V
+	public final fun setCommand (Ljava/util/List;)V
+	public final fun setDaemonize (Z)V
+	public final fun setEnv (Ljava/util/Map;)V
+	public final fun setIgnoreExitValue (Z)V
+	public final fun setImage (Ljava/lang/String;)V
+	public final fun setName (Ljava/lang/String;)V
+	public final fun setNetwork (Ljava/lang/String;)V
+	public final fun setPorts (Ljava/util/Set;)V
+	public final fun setVolumes (Ljava/util/Map;)V
+	public final fun volumes (Ljava/util/Map;)V
+}
+
+public final class com/corevaultsolutions/gradle/docker/DockerRunPlugin : org/gradle/api/Plugin {
+	public static final field GROUP Ljava/lang/String;
+	public fun <init> ()V
+	public synthetic fun apply (Ljava/lang/Object;)V
+	public fun apply (Lorg/gradle/api/Project;)V
+}
+
+public abstract class com/corevaultsolutions/gradle/docker/DockerRunStatusTask : com/corevaultsolutions/gradle/docker/DockerContainerTask {
+	public fun <init> (Lorg/gradle/process/ExecOperations;)V
+	public final fun check ()V
+}
+
+public abstract class com/corevaultsolutions/gradle/docker/DockerRunTask : com/corevaultsolutions/gradle/docker/DockerContainerTask {
+	public fun <init> (Lorg/gradle/process/ExecOperations;)V
+	public abstract fun getArguments ()Lorg/gradle/api/provider/ListProperty;
+	public abstract fun getClean ()Lorg/gradle/api/provider/Property;
+	public abstract fun getCommand ()Lorg/gradle/api/provider/ListProperty;
+	public abstract fun getDaemonize ()Lorg/gradle/api/provider/Property;
+	public abstract fun getEnvVars ()Lorg/gradle/api/provider/MapProperty;
+	public abstract fun getIgnoreExitValue ()Lorg/gradle/api/provider/Property;
+	public abstract fun getImage ()Lorg/gradle/api/provider/Property;
+	public abstract fun getNetwork ()Lorg/gradle/api/provider/Property;
+	public abstract fun getPorts ()Lorg/gradle/api/provider/SetProperty;
+	public abstract fun getProjectDirectory ()Lorg/gradle/api/file/DirectoryProperty;
+	public abstract fun getVolumes ()Lorg/gradle/api/provider/MapProperty;
+	public final fun run ()V
+}
+
+public abstract class com/corevaultsolutions/gradle/docker/GenerateDockerCompose : org/gradle/api/DefaultTask {
+	public fun <init> ()V
+	public abstract fun getDockerComposeFile ()Lorg/gradle/api/file/RegularFileProperty;
+	public abstract fun getExtraTemplateTokens ()Lorg/gradle/api/provider/MapProperty;
+	public abstract fun getModuleVersionTokens ()Lorg/gradle/api/provider/MapProperty;
+	public abstract fun getTemplateFile ()Lorg/gradle/api/file/RegularFileProperty;
+	public final fun run ()V
+}
+

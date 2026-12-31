@@ -28,10 +28,17 @@ open class DockerComposeExtension(private val project: Project) {
     var dockerComposeFile: File = project.file("docker-compose.yml")
     val templateTokens: MutableMap<String, String> = mutableMapOf()
 
-    // The Compose CLI to invoke. Defaults to the v1 standalone binary `docker-compose`.
-    // Set to "docker compose" for the Compose v2 plugin; the value is split on whitespace,
-    // so the first token becomes the executable and any remaining tokens are leading args.
-    var composeCommand: String = "docker-compose"
+    private val engine = project.providers.containerEngine().map { ContainerEngine.parse(it) }
+    private var commandOverride: String? = null
+
+    // An explicit override takes precedence even when it spells the legacy default "docker-compose".
+    var composeCommand: String
+        get() = commandOverride ?: commandTokens().joinToString(" ")
+        set(value) {
+            commandOverride = value
+        }
+
+    internal fun commandTokens(): List<String> = engine.get().composeCommand(commandOverride)
 
     // Groovy DSL: template 'path/to/file'
     fun template(path: Any) {

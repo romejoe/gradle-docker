@@ -1,6 +1,7 @@
 *.class
 .project
 .gradle
+.kotlin/
 .classpath
 .checkstyle
 .settings
@@ -32,6 +33,3 @@ fileeditor
 *.iws
 .idea/
 out/
-
-# Gradle JDKs setup
-!gradle/*

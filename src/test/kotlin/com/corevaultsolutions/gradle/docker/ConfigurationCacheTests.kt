@@ -15,30 +15,17 @@
  */
 package com.corevaultsolutions.gradle.docker
 
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
-/**
- * Verifies each plugin's tasks can be stored in the Gradle configuration cache.
- *
- * Uses `--configuration-cache --dry-run`, which configures the task graph and stores the cache
- * without needing a Docker daemon — so these run in CI as well as locally. A task that captures
- * `Project`, a `Configuration`, or a shared `ByteArrayOutputStream` would fail the cache store here.
- */
 class ConfigurationCacheTests : AbstractPluginTest() {
 
-    private fun assertNoConfigCacheProblems(output: String) {
-        assertFalse(
-            output.contains("problem was found storing the configuration cache") ||
-                output.contains("problems were found storing the configuration cache"),
-            "Configuration cache problems were reported:\n$output",
-        )
-        // Positive signal: prove an entry was actually stored/reused, not merely that no error text appeared.
-        assertTrue(
-            Regex("Configuration cache entry (stored|reused)|Reusing configuration cache").containsMatchIn(output),
-            "Expected the configuration cache to be stored or reused, but no positive signal was found:\n$output",
-        )
+    private fun assertCacheReuse(vararg tasks: String) {
+        val args = arrayOf(*tasks, "--configuration-cache", "--configuration-cache-problems=fail")
+        val first = gradleRunner(*args).build()
+        assertTrue(first.output.contains("Configuration cache entry stored"), first.output)
+        val second = gradleRunner(*args).build()
+        assertTrue(second.output.contains("Configuration cache entry reused"), second.output)
     }
 
     @Test
@@ -54,8 +41,7 @@ class ConfigurationCacheTests : AbstractPluginTest() {
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("docker", "dockerTag", "--configuration-cache", "--dry-run").build()
-        assertNoConfigCacheProblems(result.output)
+        assertCacheReuse("docker", "dockerTag", "--dry-run")
     }
 
     @Test
@@ -70,8 +56,7 @@ class ConfigurationCacheTests : AbstractPluginTest() {
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("dockerTagsPush", "--configuration-cache", "--dry-run").build()
-        assertNoConfigCacheProblems(result.output)
+        assertCacheReuse("dockerTagsPush", "--dry-run")
     }
 
     @Test
@@ -87,16 +72,14 @@ class ConfigurationCacheTests : AbstractPluginTest() {
             }
             """.trimIndent(),
         )
-        val result = gradleRunner(
+        assertCacheReuse(
             "dockerRun",
             "dockerRunStatus",
             "dockerNetworkModeStatus",
             "dockerStop",
             "dockerRemoveContainer",
-            "--configuration-cache",
             "--dry-run",
-        ).build()
-        assertNoConfigCacheProblems(result.output)
+        )
     }
 
     @Test
@@ -111,7 +94,7 @@ class ConfigurationCacheTests : AbstractPluginTest() {
             }
             """.trimIndent(),
         )
-        val result = gradleRunner("generateDockerCompose", "--configuration-cache", "--dry-run").build()
-        assertNoConfigCacheProblems(result.output)
+        assertCacheReuse("generateDockerCompose")
+        assertTrue(file("docker-compose.yml").readText().contains("repo/svc:1.0.0"))
     }
 }

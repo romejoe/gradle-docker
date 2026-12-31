@@ -20,7 +20,6 @@
 package com.corevaultsolutions.gradle.docker
 
 import org.gradle.testkit.runner.GradleRunner
-import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -38,49 +37,16 @@ abstract class AbstractPluginTest {
         println("Build directory:\n${projectDir.absolutePath}")
     }
 
-    /** True when running in a CI environment (GitHub Actions, CircleCI, ... all set CI=true). */
-    fun isCi(): Boolean = System.getenv("CI") == "true"
+    val buildFileKts: File
+        get() = file("build.gradle.kts")
 
-    /**
-     * Skips (does not fail) the calling test when a usable Docker toolchain isn't expected — i.e. in
-     * CI, where runners don't provide buildx/qemu/docker-compose-v1. These integration tests still
-     * run locally where Docker is available. Call as the first line of any Docker-dependent test.
-     */
-    fun assumeDockerAvailable() {
-        Assumptions.assumeFalse(isCi(), "Docker-dependent integration test skipped in CI environment")
-        val dockerAvailable = runCatching { execCond("docker", "version") }.getOrDefault(false)
-        Assumptions.assumeTrue(
-            dockerAvailable,
-            "Docker-dependent integration test skipped: docker CLI/daemon unavailable",
-        )
-    }
-
-    fun gradleRunner(vararg tasks: String): GradleRunner =
-        GradleRunner.create()
+    fun gradleRunner(vararg tasks: String): GradleRunner {
+        val runner = GradleRunner.create()
             .withProjectDir(projectDir)
             .withArguments(*tasks)
             .withPluginClasspath()
-            .withDebug(true)
-
-    fun exec(vararg command: String): String {
-        val proc = ProcessBuilder(*command).start()
-        // Drain stderr on a separate thread so a full stderr pipe can't deadlock the stdout read.
-        val errGobbler = Thread { proc.errorStream.bufferedReader().readText() }.apply { start() }
-        val output = proc.inputStream.bufferedReader().readText()
-        errGobbler.join()
-        proc.waitFor()
-        return output
-    }
-
-    fun execCond(vararg command: String): Boolean {
-        val proc = ProcessBuilder(*command).start()
-        // Drain both streams concurrently to avoid a full-pipe deadlock.
-        val outGobbler = Thread { proc.inputStream.bufferedReader().readText() }.apply { start() }
-        val errGobbler = Thread { proc.errorStream.bufferedReader().readText() }.apply { start() }
-        outGobbler.join()
-        errGobbler.join()
-        proc.waitFor()
-        return proc.exitValue() == 0
+        val version = System.getProperty("testGradleVersion")
+        return if (version == null) runner.withDebug(true) else runner.withGradleVersion(version)
     }
 
     fun createFile(path: String, baseDir: File = projectDir): File {
