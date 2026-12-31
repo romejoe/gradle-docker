@@ -31,9 +31,8 @@ import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.api.tasks.bundling.Zip
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.util.concurrent.Callable
 import javax.inject.Inject
 
 class CoreVaultDockerPlugin @Inject constructor(
@@ -43,7 +42,7 @@ class CoreVaultDockerPlugin @Inject constructor(
     private data class DockerTaskProviders(
         val clean: TaskProvider<Delete>,
         val prepare: TaskProvider<Copy>,
-        val execBuild: TaskProvider<ContainerExec>,
+        val execBuild: TaskProvider<ImageBuild>,
         val tag: TaskProvider<Task>,
         val pushAllTags: TaskProvider<Task>,
         val dockerfileZip: TaskProvider<Zip>,
@@ -92,7 +91,7 @@ class CoreVaultDockerPlugin @Inject constructor(
             t.description = "Prepares Docker build directory."
         }
 
-        val execBuild = project.tasks.register("docker", ContainerExec::class.java) { t ->
+        val execBuild = project.tasks.register("docker", ImageBuild::class.java) { t ->
             t.group = "Docker"
             t.description = "Builds Docker image."
         }
@@ -105,12 +104,12 @@ class CoreVaultDockerPlugin @Inject constructor(
 
         val pushAllTags = project.tasks.register("dockerTagsPush") { t ->
             t.group = "Docker"
-            t.description = "Pushes all tagged Docker images to configured Docker Hub."
+            t.description = "Pushes all configured image tags."
         }
 
         project.tasks.register("dockerPush") { t ->
             t.group = "Docker"
-            t.description = "Pushes named Docker image to configured Docker Hub."
+            t.description = "Pushes all configured image tags, including the project version."
             t.dependsOn(pushAllTags)
         }
 
@@ -154,16 +153,29 @@ class CoreVaultDockerPlugin @Inject constructor(
         val context = BuildConfiguration(project, ext, tasks)
         configureStaging(context)
         tasks.execBuild.configure { build ->
-            configureImageBuild(build, context)
+            val engine = context.engine.get()
+            build.doNotTrackState("Local files do not represent the engine's image state")
+            if (engine.isPodman && ext.platform.size > 1) build.manifestPlatforms.set(ext.platform)
+            if (engine.isPodman && ext.sbom) {
+                if (ext.platform.size > 1) {
+                    build.sbomFiles.set(ext.platform.associateWith { platform ->
+                        context.outputDir.resolve("sbom-${platform.replace('/', '-')}.json")
+                    })
+                } else {
+                    build.sbomFiles.put("image", context.outputDir.resolve("sbom.json"))
+                }
+            }
+            configureImageBuild(build, context, listOf(context.imageName), sbomFile = build.sbomFiles.get().values.firstOrNull())
             build.logging.captureStandardOutput(LogLevel.INFO)
             build.logging.captureStandardError(LogLevel.ERROR)
         }
-        resolveTags(ext).forEach { (taskName, tag) ->
+        val tags = resolveTags(ext)
+        val pushes = tags.map { (taskName, tag) ->
             val tagTask = registerTagTask(context, taskName, tag)
-            val pushTask = registerPushTask(context, tagTask, taskName, tag)
             tasks.tag.configure { it.dependsOn(tagTask) }
-            tasks.pushAllTags.configure { it.dependsOn(pushTask) }
+            registerPushTask(context, tagTask, taskName, tag)
         }
+        configureAggregatePush(context, tags, pushes)
         tasks.dockerfileZip.configure { archive ->
             archive.from(context.dockerfile)
             // Standalone container projects may have no Base plugin to supply archive defaults.
@@ -214,21 +226,29 @@ class CoreVaultDockerPlugin @Inject constructor(
     private fun configureImageBuild(
         task: ContainerExec,
         context: BuildConfiguration,
-        imageName: String = context.imageName,
+        imageNames: List<String>,
         metadataFile: File? = null,
+        sbomFile: File? = null,
     ) {
         val engine = context.engine.get()
         task.setWorkingDir(context.workingDir)
-        task.commandLine(imageBuildCommand(engine, context.ext, imageName, metadataFile))
+        task.commandLine(imageBuildCommand(engine, context.ext, imageNames, metadataFile, sbomFile))
         task.dependsOn(context.dockerDependencies)
         val direct = context.directDir
         if (direct == null) {
             task.dependsOn(context.tasks.prepare)
         } else {
             val dockerfile = context.dockerfile
+            val podmanScan = engine.isPodman && context.ext.sbom
             // Check after producers run, including on configuration-cache reuse.
             task.doFirst { running ->
                 engine.ignoreWarning(direct, dockerfile)?.let { running.logger.warn(it) }
+                if (podmanScan) {
+                    running.logger.warn(
+                        "Podman's SBOM scanner can read ignored files in the direct context '$direct'. " +
+                            "Use a dedicated context or stage selected files to restrict the scan.",
+                    )
+                }
             }
         }
     }
@@ -268,6 +288,14 @@ class CoreVaultDockerPlugin @Inject constructor(
             task.dependsOn(context.tasks.execBuild)
         }
 
+    private fun pushTarget(context: BuildConfiguration, taskName: String, tag: ImageTag): PushTarget {
+        val image = tag.target(context.imageName)
+        val implicitVersion = context.project.version == Project.DEFAULT_VERSION &&
+            tag.displayName == Project.DEFAULT_VERSION && tag.displayName !in context.ext.tags &&
+            image.endsWith(":${tag.displayName}")
+        return PushTarget(image, context.outputDir.resolve("metadata-$taskName.json"), implicitVersion)
+    }
+
     private fun registerPushTask(
         context: BuildConfiguration,
         tagSubTask: TaskProvider<ContainerExec>,
@@ -275,64 +303,67 @@ class CoreVaultDockerPlugin @Inject constructor(
         tag: ImageTag,
     ): TaskProvider<ImagePush> =
         context.project.tasks.register("dockerPush$taskName", ImagePush::class.java) { task ->
-            val displayName = tag.displayName
-            val finalTag = tag.target(context.imageName)
+            val target = pushTarget(context, taskName, tag)
             task.group = "Docker"
-            task.description = "Pushes the Docker image with tag '$displayName'"
-            val metadataFile = context.outputDir.resolve("metadata-$taskName.json")
-            val ext = context.ext
-            task.imageName.set(finalTag)
-            task.imageMetadata.set(metadataFile)
-            task.doNotTrackState("A registry push must run even when local metadata exists")
-
-            // The version tag is historically included even when the project has no version.
-            // Warn only when that implicit push executes, including on configuration-cache reuse.
-            if (context.project.version == Project.DEFAULT_VERSION &&
-                displayName == Project.DEFAULT_VERSION &&
-                displayName !in ext.tags &&
-                finalTag.endsWith(":$displayName")
-            ) {
-                task.doFirst {
-                    it.logger.warn(
-                        "Pushing '$finalTag' because project.version is unset. " +
-                            "Set project.version or run a specific dockerPush<tag> task to select the intended tag.",
-                    )
-                }
-            }
-
-            if (context.directDir != null) {
-                task.doFirst { prepareMetadataFile(metadataFile) }
-            }
-            if (ext.buildx) {
-                task.mode.set(PushMode.BUILDX)
-                configureImageBuild(task, context, finalTag, metadataFile)
+            task.description = "Pushes the Docker image with tag '${tag.displayName}'"
+            if (context.ext.buildx) {
+                configureBuildxPush(task, context, listOf(target))
             } else {
                 val engine = context.engine.get()
+                task.configureTargets(listOf(target))
+                task.mode.set(if (engine.isPodman) PushMode.PODMAN else PushMode.DOCKER)
                 task.setWorkingDir(context.workingDir)
                 task.dependsOn(tagSubTask)
-                if (engine.isPodman) {
-                    task.mode.set(PushMode.PODMAN)
-                    task.commandLine(engine.command("push", "--digestfile", task.digestFile.absolutePath, finalTag))
-                } else {
-                    task.mode.set(PushMode.DOCKER)
-                    task.commandLine(engine.command("push", finalTag))
+                val image = target.image
+                val command = when {
+                    !engine.isPodman -> engine.command("push", image)
+                    context.ext.platform.size > 1 -> engine.command(
+                        "manifest", "push", "--all", "--digestfile", task.digestFile.absolutePath, image, "docker://$image",
+                    )
+                    else -> engine.command("push", "--digestfile", task.digestFile.absolutePath, image)
                 }
+                task.commandLine(command)
             }
         }
+
+    private fun configureBuildxPush(task: ImagePush, context: BuildConfiguration, targets: List<PushTarget>) {
+        task.mode.set(PushMode.BUILDX)
+        task.configureTargets(targets)
+        configureImageBuild(task, context, targets.map { it.image }, targets.first().imageMetadata)
+    }
+
+    private fun configureAggregatePush(
+        context: BuildConfiguration,
+        tags: Map<String, ImageTag>,
+        pushes: List<TaskProvider<ImagePush>>,
+    ) {
+        val start = context.project.gradle.startParameter
+        if (!context.ext.buildx || pushes.size < 2 || start.excludedTaskNames.isNotEmpty() ||
+            start.taskNames.any { name -> pushes.any { it.name == name.substringAfterLast(':') } }
+        ) {
+            context.tasks.pushAllTags.configure { it.dependsOn(pushes) }
+            return
+        }
+        val combined = context.project.tasks.register("dockerBuildxPush", ImagePush::class.java) { task ->
+            task.description = "Builds and publishes all compatible tags in one Buildx invocation."
+            configureBuildxPush(task, context, tags.map { (name, tag) -> pushTarget(context, name, tag) })
+        }
+        // Decide after task customizations have run. An individual push never realizes sibling tasks.
+        context.tasks.pushAllTags.configure { aggregate ->
+            aggregate.dependsOn(Callable {
+                val batch = combined.get()
+                val compatible = pushes.zip(batch.targets()).all { (provider, target) ->
+                    val expected = imageBuildCommand(context.engine.get(), context.ext, listOf(target.image), target.imageMetadata)
+                    val individual = provider.get()
+                    individual.targets().singleOrNull() == target &&
+                        individual.canCombineWith(batch, expected, direct = context.directDir != null)
+                }
+                if (compatible) listOf(combined) else pushes
+            })
+        }
+    }
 
     companion object {
-        private fun prepareMetadataFile(file: File) {
-            // Direct builds keep previous outputs. Do not follow a link from an old output into the source tree.
-            val path = file.toPath()
-            val directory = Files.createDirectories(path.parent)
-            check(directory.toRealPath() == directory.parent.toRealPath().resolve(directory.fileName)) {
-                "Docker metadata directory must not redirect to another directory: $directory"
-            }
-            check(!Files.exists(path, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-                "Docker metadata output must be a regular file: $file"
-            }
-        }
-
         internal fun computeName(name: String, tag: String): String {
             val firstAt = tag.indexOf("@")
             val tagValue = if (firstAt > 0) tag.substring(firstAt + 1) else tag

@@ -50,11 +50,19 @@ jobs:
           docker buildx version
           docker compose version
       - name: Exercise Docker and a disposable registry
-        run: ./gradlew dockerTest --stacktrace
+        run: |
+          # Only the multi-platform test needs a container builder with access to the loopback registry.
+          builder="$(docker buildx create --driver docker-container --driver-opt network=host)"
+          trap 'docker buildx rm "$builder"' EXIT
+          GRADLE_DOCKER_TEST_BUILDER="$builder" ./gradlew dockerTest --stacktrace
 
   podman:
-    name: Rootless Podman integration
-    runs-on: ubuntu-24.04
+    name: Rootless Podman integration (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       PODMAN_COMPOSE_PROVIDER: /usr/bin/podman-compose
@@ -72,6 +80,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y podman podman-compose uidmap slirp4netns
+      - name: Enable the arm64 SBOM scanner on the newer Podman runner
+        if: matrix.os == 'ubuntu-26.04'
+        run: |
+          sudo apt-get install -y qemu-user-binfmt
+          podman build --help | grep -- '--sbom-output'
       - name: Exercise rootless Podman without a Docker fallback
         run: |
           export DOCKER_HOST="unix://$RUNNER_TEMP/no-docker.sock"

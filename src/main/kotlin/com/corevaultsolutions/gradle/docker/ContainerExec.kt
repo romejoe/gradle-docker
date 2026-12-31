@@ -64,9 +64,11 @@ internal abstract class ContainerExec @Inject constructor(
     @Internal
     override fun getExecutionResult(): Provider<ExecResult> = result
 
-    override fun exec() {
+    override fun exec() = executeCommand(commandLine)
+
+    protected fun executeCommand(command: List<String>) {
         result.set(
-            operations.runCommand(commandLine, isIgnoreExitValue) { spec ->
+            operations.runCommand(command, isIgnoreExitValue) { spec ->
                 copyTo(spec)
                 // Unconfigured Exec streams are null on some Gradle versions.
                 standardInput?.let { spec.standardInput = it }
@@ -77,6 +79,8 @@ internal abstract class ContainerExec @Inject constructor(
     }
 
     /** Query the same engine, in the same directory and environment as the original command. */
-    fun inspect(vararg arguments: String): CommandOutput =
-        operations.captureCommand(listOf(checkNotNull(executable), "inspect", *arguments)) { copyTo(it) }
+    fun inspect(vararg arguments: String): CommandOutput = captureEngine("inspect", *arguments)
+
+    protected fun captureEngine(vararg arguments: String): CommandOutput =
+        operations.captureCommand(listOf(checkNotNull(executable), *arguments)) { copyTo(it) }
 }

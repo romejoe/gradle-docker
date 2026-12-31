@@ -120,6 +120,8 @@ class DirectBuildContextTests : AbstractPluginTest() {
                 def metadata = file('out dir/docker/metadata-Rc.json').absolutePath
                 def build = tasks.docker
                 def push = tasks.dockerPushRc
+                assert push.imageName.get() == 'sample:rc'
+                assert push.imageMetadata.get().asFile.absolutePath == metadata
                 assert build.commandLine == ['docker', 'buildx', 'build', '--load'] + args + ['sample:local'] + context
                 assert push.commandLine == ['docker', 'buildx', 'build', '--push'] + args +
                     ['sample:rc', '--metadata-file', metadata] + context

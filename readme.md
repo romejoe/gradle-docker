@@ -44,7 +44,7 @@ accepts `docker`, `podman` or an absolute path to either executable, including
 Windows `.exe`, `.cmd` and `.bat` launchers. Pass the executable alone, without
 flags. Tasks such as `help` and `generateDockerCompose` need no running engine.
 
-### Native Podman in 0.45.0 (in development)
+### Native Podman
 
 Install [Podman](https://podman.io/docs/installation) and run `podman info`
 as the same user who runs Gradle. The integration suite runs on Linux with
@@ -74,12 +74,12 @@ root for direct builds and the Gradle project directory for staged builds.
 Staging copies the selected file to `build/docker/Dockerfile`. To share a
 `Containerfile` with Docker, set `dockerfile = file("Containerfile")` explicitly.
 
-Podman targets the host platform by default. To select one platform, use
-`platform = setOf("linux/amd64")` in Kotlin or `platform = ['linux/amd64']`
-in Groovy. Remove Docker Buildx settings such as `buildx`, `builder`, `load`,
-`push`, `sbom`, `sbomGenerator` and `provenanceMode` when switching to Podman.
-Use the `dockerPush` or `dockerPush<tag>` tasks to publish. Multi-platform
-Podman builds and attestations are on the [roadmap](ROADMAP.md).
+Podman targets the host platform by default. Use `platform` to select one or
+more targets. When switching to Podman, remove the Docker Buildx settings
+`buildx`, `builder`, `load`, `push`, `sbomGenerator` and `provenanceMode`.
+Use `dockerPush` or `dockerPush<tag>` to publish. See
+[multi-platform builds](#multi-platform-builds)
+for the differences between Buildx attestations and local Podman reports.
 
 Docker Plugin
 -------------
@@ -206,14 +206,15 @@ docker {
 - `target` (optional) the multi-stage Docker build target passed as `--target`; defaults to none.
 - `network` (optional) the network mode for the build (`--network`); defaults to none.
 - `buildx` (optional) whether to use `docker buildx` for cross-platform builds; defaults to `false`.
-- `platform` (optional) one target for Podman or a set of targets for Docker Buildx.
+- `platform` (optional) a set of target platforms, one per entry. Multiple targets
+  require Docker Buildx or Podman.
 - `builder` (optional) the buildx builder to use; defaults to `null`.
 - `load` (optional) whether buildx should add `--load` (load into the local repository); `false`.
 - `push` (optional) whether buildx should add `--push` (push to the remote registry); `false`.
-- `sbom` (optional) whether buildx should emit an SBOM attestation (`--attest type=sbom`);
-  requires `buildx = true` and defaults to `false`.
-- `sbomGenerator` (optional) the SBOM generator image to pass as
-  `type=sbom,generator=<value>` when `sbom = true`; defaults to `null`.
+- `sbom` (optional) request a software bill of materials. Buildx attaches it to
+  the published image. Podman writes a local CycloneDX report. Defaults to `false`.
+- `sbomGenerator` (optional, Buildx only) the generator image to pass as
+  `type=sbom,generator=<value>` when `sbom = true`. Defaults to `null`.
 - `provenanceMode` (optional) the provenance attestation mode, either `min` or `max`.
   Can also be configured with `provenance 'min'`; requires `buildx = true`.
 - `secrets` (optional) a list of `--secret` arguments for the build; defaults to empty.
@@ -244,17 +245,112 @@ docker {
 Here, `./gradlew dockerPushRc` publishes only `:rc`. Running `./gradlew dockerPush`
 publishes both `:rc` and `:1.2.3`.
 
-When `buildx = true`, generated `dockerPush<tag>` tasks run `docker buildx build --push`
-for the final tag and write Docker build metadata to `build/docker/metadata-<taskName>.json`.
+With `buildx = true`, `dockerPush` and `dockerTagsPush` combine compatible
+destinations in one [Buildx build with multiple tags](https://docs.docker.com/reference/cli/docker/buildx/build/#tag-an-image--t---tag).
+Each tag still has its own push task and metadata file. An explicit
+`dockerPushRc` builds and pushes only `:rc`. Task exclusions, disabled tags,
+custom task actions, per-tag conditions or different commands cause the
+aggregate to use individual tasks. Buildx push tasks always use `--push`, even when the
+standalone `docker` task uses `load = true`.
 
-With Podman, `dockerPushRc` runs `podman build`, `podman tag` and
-[`podman push --digestfile`](https://docs.podman.io/en/latest/markdown/podman-push.1.html#digestfile-digestfile).
-The plugin writes `image.name` (the final tagged reference) and
-`containerimage.digest` (the registry digest, such as `sha256:…`) to
-`build/docker/metadata-Rc.json`. It rejects a missing or malformed digest.
-Classic Docker pushes retain the `repository@sha256:…` format from image inspection.
+### Multi-platform builds
 
-**Examples**
+**New in 0.46.0 (in development)**
+
+Set the project version and run `./gradlew dockerPush` to publish both
+`:1.2.3` and `:rc` for Linux on amd64 and arm64. Choose a Buildx builder
+that can push multi-platform images to your registry.
+
+```kotlin
+// build.gradle.kts with Docker Buildx
+version = "1.2.3"
+docker {
+    imageName = "registry.example.com/team/app:local"
+    contextDir = projectDir
+    tags = setOf("rc")
+    platform = setOf("linux/amd64", "linux/arm64")
+    buildx = true
+    sbom = true
+    provenanceMode = "min"
+}
+```
+
+To publish the same tags with Podman, run
+`./gradlew -PcontainerEngine=podman dockerPush` with this configuration.
+
+```groovy
+// build.gradle with native Podman
+version = '1.2.3'
+docker {
+    imageName = 'registry.example.com/team/app:local'
+    contextDir = projectDir
+    tags = ['rc']
+    platform = ['linux/amd64', 'linux/arm64']
+}
+```
+
+For a single target, Podman builds and tags a local image and pushes it
+with [`podman push --digestfile`](https://docs.podman.io/en/latest/markdown/podman-push.1.html#digestfile-digestfile).
+For multiple targets, the plugin builds a fresh manifest list, checks that
+it contains exactly the requested platforms, then assigns `imageName` and
+publishes each tag with [`podman manifest push --all`](https://docs.podman.io/en/latest/markdown/podman-manifest-push.1.html).
+Using a fresh list keeps old platforms out of subsequent builds. If Podman
+4.9 reuses a cached `FROM scratch` image across architectures and the check
+fails, set `noCache = true` or upgrade Podman.
+
+Use `os/arch` or `os/arch/variant` for each target, for example `linux/arm/v7`.
+Steps that run foreign binaries, including some SBOM scans, require a matching
+worker or configured emulation such as QEMU.
+
+### SBOMs and provenance
+
+| Engine | `sbom = true` | `provenanceMode` |
+| --- | --- | --- |
+| Docker Buildx | SPDX attestation on a registry push with the default generator | `min` or `max` |
+| Podman with `--sbom-output` | Local CycloneDX JSON from the Syft preset | Unsupported |
+| Classic Docker | Requires Buildx | Requires Buildx |
+
+Use a registry push to retain [Buildx attestations](https://docs.docker.com/build/metadata/attestations/).
+Local image stores differ in what they preserve. On a multi-platform push,
+each platform has its own attestation manifest. Buildx's local build record
+and its published provenance are separate.
+
+Podman's [native SBOM scanner](https://docs.podman.io/en/latest/markdown/podman-build.1.html#sbom-preset)
+reads the image filesystem and build context and can pull a scanner image.
+Check `podman build --help` for `--sbom-output` before enabling it.
+A single build writes `build/docker/sbom.json`. With multiple targets the
+plugin runs one scan per platform and writes files such as
+`build/docker/sbom-linux-amd64.json` and `build/docker/sbom-linux-arm64.json`.
+These reports stay local. Exclude `build/docker/` from direct contexts and
+archive any reports you need before the next staged build.
+
+**Direct Podman scans can include ignored files.** The Syft preset scans the
+context as well as the image. A package excluded from `COPY` by
+`.containerignore` or `.dockerignore` can still appear in the report.
+Use a dedicated `contextDir` or stage only the required inputs with `files`
+to keep unrelated code and secrets outside the scanner's reach.
+
+### Push metadata
+
+For every successful push task, read `build/docker/metadata-<taskName>.json`
+under the applying project's build directory. For example, `dockerPushRc`
+writes `metadata-Rc.json`. All engines provide the same two fields.
+
+| Field | Value |
+| --- | --- |
+| `image.name` | The requested final reference for that tag, such as `registry.example.com/team/app:rc` |
+| `containerimage.digest` | `sha256:` followed by 64 hexadecimal digits identifying the published manifest or multi-platform index |
+
+Buildx files retain the [other metadata fields](https://docs.docker.com/reference/cli/docker/buildx/build/#write-build-result-metadata-to-a-file---metadata-file)
+including descriptors and build records when present. A combined push gives
+each tag its own `image.name` and the same index digest.
+
+**Migration from 0.45.0** — Classic Docker previously returned
+`repository@sha256:…` in `containerimage.digest`. Use the bare digest for
+comparisons. To pin a deployment, combine the repository without its tag,
+`@`, and the new digest. Read metadata only after a successful push.
+
+### More examples
 
 Simplest configuration:
 

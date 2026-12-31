@@ -62,7 +62,7 @@ class DockerPushIntegrationTests : AbstractDockerTest() {
             assertTrue(digest.matches(Regex("sha256:[0-9a-f]{64}")), digest)
             val metadata = readMetadata("Unspecified")
             assertEquals(destination, metadata["image.name"])
-            assertEquals("$repository@$digest", metadata["containerimage.digest"])
+            assertEquals(digest, metadata["containerimage.digest"])
         }
     }
 
@@ -143,4 +143,70 @@ class DockerPushIntegrationTests : AbstractDockerTest() {
 
     private fun readMetadata(taskSuffix: String): Map<*, *> =
         JsonSlurper().parse(file("build/docker/metadata-$taskSuffix.json")) as Map<*, *>
+
+    @ParameterizedTest
+    @ValueSource(strings = ["min", "max"])
+    fun `aggregate Buildx publishes one attested platform index for both tags`(mode: String) {
+        val registry = startRegistry()
+        val repository = "$registry/$testId"
+        val tags = mapOf("Rc" to "rc", "1.2.3" to "1.2.3")
+        tags.values.forEach { image("$repository:$it") }
+        val inputs = if (mode == "min") "contextDir = projectDir" else "files 'payload'"
+        file("Dockerfile").writeText("FROM scratch\nCOPY payload /payload\n")
+        file("payload").writeText(testId)
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            version = '1.2.3'
+            docker {
+                imageName = '$repository:local'
+                tags = ['rc']
+                $inputs
+                buildx = true
+                builder = providers.environmentVariable('GRADLE_DOCKER_TEST_BUILDER').orNull
+                platform = ['linux/amd64', 'linux/arm64']
+                sbom = true
+                provenance '$mode'
+            }
+            """.trimIndent(),
+        )
+        val result = gradleRunner("dockerPush", "--configuration-cache", "--configuration-cache-problems=fail").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":dockerBuildxPush")?.outcome)
+        assertNull(result.task(":dockerPushRc"))
+        assertNull(result.task(":dockerPush1.2.3"))
+        val digests = tags.map { (suffix, tag) ->
+            val metadata = readMetadata(suffix)
+            val published = manifestDigest(registry, tag)
+            assertEquals("$repository:$tag", metadata["image.name"])
+            assertEquals(published, metadata["containerimage.digest"])
+            assertEquals(published, (metadata["containerimage.descriptor"] as Map<*, *>)["digest"])
+            published
+        }
+        val index = registryManifest(registry, digests.distinct().single())
+        val (attestations, images) = index.descriptors("manifests").partition {
+            (it["annotations"] as? Map<*, *>)?.get("vnd.docker.reference.type") == "attestation-manifest"
+        }
+        assertEquals(listOf("linux/amd64", "linux/arm64"), images.map { it.platform() }.sorted())
+        assertEquals(images.size, attestations.size)
+        for (image in images) {
+            val digest = image["digest"] as String
+            assertEquals(digest, manifestDigest(registry, digest))
+            val attestation = attestations.single {
+                (it["annotations"] as Map<*, *>)["vnd.docker.reference.digest"] == digest
+            }
+            val manifest = registryManifest(registry, attestation["digest"] as String)
+            val predicates = manifest.descriptors("layers").map { layer ->
+                val statement = registryBlob(registry, layer["digest"] as String)
+                assertTrue(statement.descriptors("subject").any {
+                    (it["digest"] as Map<*, *>)["sha256"] == digest.removePrefix("sha256:")
+                })
+                val type = statement["predicateType"] as String
+                assertEquals(type, (layer["annotations"] as Map<*, *>)["in-toto.io/predicate-type"])
+                assertTrue((statement["predicate"] as Map<*, *>).isNotEmpty())
+                type
+            }
+            assertTrue("https://spdx.dev/Document" in predicates, predicates.toString())
+            assertTrue(predicates.any { it.startsWith("https://slsa.dev/provenance/") }, predicates.toString())
+        }
+    }
 }

@@ -202,4 +202,106 @@ class PodmanIntegrationTests : AbstractContainerTest("podman") {
         }
         assertTrue(cli("ps", "-aq", "--filter", "name=$name").isEmpty())
     }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `manifest pushes publish exactly the requested platforms per tag on successive builds`(direct: Boolean) {
+        val registry = startRegistry()
+        val repository = "$registry/$testId"
+        val source = manifest("$repository:local")
+        val tags = mapOf("Rc" to "rc", "Dev" to "dev")
+        tags.values.forEach { manifest("$repository:$it") }
+        val context = if (direct) directory("image source") else projectDir
+        val inputs = if (direct) "contextDir = file('image source')" else "files 'payload'"
+        file("Containerfile", context).writeText("FROM scratch\nCOPY payload /payload\n")
+        file("test-registry.conf").writeText("[[registry]]\nlocation = \"$registry\"\ninsecure = true\n")
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            version = 'dev'
+            docker {
+                imageName = '$source'
+                tags = ['rc']
+                platform = ['linux/amd64', 'linux/arm64']
+                noCache = true
+                $inputs
+            }
+            def conf = file('test-registry.conf').absolutePath
+            tasks.withType(Exec).configureEach {
+                if (name.startsWith('dockerPush')) environment 'CONTAINERS_REGISTRIES_CONF', conf
+            }
+            """.trimIndent(),
+        )
+        var previous: String? = null
+        repeat(2) { attempt ->
+            file("payload", context).writeText("$testId-$attempt")
+            val result = gradleRunner("dockerPush", "--configuration-cache", "--configuration-cache-problems=fail").build()
+            if (attempt == 1) assertTrue(result.output.contains("Configuration cache entry reused"), result.output)
+            assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+            val digests = tags.map { (suffix, tag) ->
+                assertEquals(TaskOutcome.SUCCESS, result.task(":dockerPush$suffix")?.outcome)
+                val metadata = JsonSlurper().parse(file("build/docker/metadata-$suffix.json")) as Map<*, *>
+                val digest = manifestDigest(registry, tag)
+                assertEquals("$repository:$tag", metadata["image.name"])
+                assertEquals(digest, metadata["containerimage.digest"])
+                assertFalse(projectDir.resolve("build/tmp/dockerPush$suffix/podman.digest").exists())
+                digest
+            }
+            val published = digests.distinct().single()
+            assertFalse(previous == published, "Changing the payload must change the published index")
+            previous = published
+            val platforms = listOf("linux/amd64", "linux/arm64")
+            val images = registryManifest(registry, published).descriptors("manifests")
+            assertEquals(platforms, images.map { it.platform() }.sorted())
+            for (child in images) {
+                val digest = child["digest"] as String
+                assertEquals(digest, manifestDigest(registry, digest))
+            }
+            val local = JsonSlurper().parseText(cli("manifest", "inspect", source)) as Map<*, *>
+            assertEquals(platforms, local.descriptors("manifests").map { it.platform() }.sorted())
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `native SBOM output is local and distinct per platform or reports missing CLI support`(multi: Boolean) {
+        val source = "localhost/$testId:local"
+        if (multi) manifest(source) else image(source)
+        val context = directory("container source")
+        file("Containerfile", context).writeText("FROM scratch\nCOPY payload /payload\n")
+        file("payload", context).writeText(testId)
+        file(".containerignore", context).writeText("ignored/\n")
+        val targets = if (multi) "platform = ['linux/amd64', 'linux/arm64']" else ""
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            layout.buildDirectory = file('custom output')
+            docker {
+                imageName = '$source'
+                contextDir = file('container source')
+                sbom = true
+                noCache = true
+                $targets
+            }
+            """.trimIndent(),
+        )
+        val runner = gradleRunner("docker", "--configuration-cache", "--configuration-cache-problems=fail")
+        val dir = file("custom output/docker")
+        if ("--sbom-output" !in cli("build", "--help")) {
+            val result = runner.buildAndFail()
+            assertTrue(result.output.contains("Upgrade Podman or set sbom = false"), result.output)
+            assertTrue(dir.list().isNullOrEmpty())
+            return
+        }
+        val result = runner.build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":docker")?.outcome)
+        assertTrue(result.output.contains("SBOM scanner can read ignored files"), result.output)
+        val files = if (multi) listOf("sbom-linux-amd64.json", "sbom-linux-arm64.json") else listOf("sbom.json")
+        assertEquals(files, dir.list()!!.sorted())
+        for (name in files) {
+            val report = JsonSlurper().parse(dir.resolve(name)) as Map<*, *>
+            assertEquals("CycloneDX", report["bomFormat"])
+        }
+        assertEquals(listOf(".containerignore", "Containerfile", "payload"), context.list()!!.sorted())
+    }
 }

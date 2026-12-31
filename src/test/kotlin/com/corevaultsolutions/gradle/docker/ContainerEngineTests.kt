@@ -138,7 +138,7 @@ class ContainerEngineTests : AbstractPluginTest() {
     @ParameterizedTest
     @ValueSource(strings = [
         "buildx = true", "load = true", "push = true",
-        "builder = 'remote'", "sbom = true", "sbomGenerator = 'generator'", "provenanceMode = 'min'",
+        "builder = 'remote'", "sbomGenerator = 'generator'", "provenanceMode = 'min'",
     ])
     fun `Docker-only flags fail before Podman can build or push`(setting: String) {
         buildFile.writeText(
@@ -159,8 +159,8 @@ class ContainerEngineTests : AbstractPluginTest() {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["'linux/amd64', 'linux/arm64'", "'linux/amd64,linux/arm64'", "''"])
-    fun `Podman rejects multiple or blank targets before staging`(targets: String) {
+    @ValueSource(strings = ["'linux/amd64,linux/arm64'", "''", "'linux/amd64', ' '"])
+    fun `Podman rejects comma-separated or blank targets before staging`(targets: String) {
         buildFile.writeText(
             """
             plugins { id 'com.corevaultsolutions.docker' }
@@ -171,7 +171,7 @@ class ContainerEngineTests : AbstractPluginTest() {
             """.trimIndent(),
         )
         val result = gradleRunner("docker", "-PcontainerEngine=podman").buildAndFail()
-        assertTrue(result.output.contains("Podman builds support one platform"), result.output)
+        assertTrue(result.output.contains("one target per entry"), result.output)
         assertNull(result.task(":dockerPrepare"))
     }
 
@@ -214,11 +214,50 @@ class ContainerEngineTests : AbstractPluginTest() {
 
     @Test
     fun `empty or failed inspections never become digest metadata`() {
-        assertThrows(GradleException::class.java) { pushedDigest("demo", CommandOutput(0, "", "")) }
-        assertThrows(GradleException::class.java) { pushedDigest("demo", CommandOutput(0, "<no value>", "")) }
+        assertThrows(GradleException::class.java) { ImageMetadata.fromDocker("demo", CommandOutput(0, "", "")) }
+        assertThrows(GradleException::class.java) { ImageMetadata.fromDocker("demo", CommandOutput(0, "<no value>", "")) }
         val failure = assertThrows(GradleException::class.java) {
-            pushedDigest("demo", CommandOutput(1, "partial", "cannot inspect"))
+            ImageMetadata.fromDocker("demo", CommandOutput(1, "partial", "cannot inspect"))
         }
         assertTrue(failure.message!!.contains("cannot inspect"))
+    }
+
+    @Test
+    fun `classic Docker forwards one platform and requires Buildx for multiple platforms`() {
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = 'demo:local'
+                platform = ['linux/amd64']
+            }
+            afterEvaluate {
+                assert tasks.docker.commandLine == ['docker', 'build', '--platform', 'linux/amd64', '-t', 'demo:local', '.']
+            }
+            """.trimIndent(),
+        )
+        gradleRunner("help").build()
+        buildFile.appendText("\ndocker { platform = ['linux/amd64', 'linux/arm64'] }\n")
+        val failure = gradleRunner("dockerPush").buildAndFail()
+        assertTrue(failure.output.contains("Multi-platform Docker builds require buildx = true"), failure.output)
+        assertNull(failure.task(":dockerPrepare"))
+    }
+
+    @Test
+    fun `malformed Podman manifest targets fail before creating report files`() {
+        buildFile.writeText(
+            """
+            plugins { id 'com.corevaultsolutions.docker' }
+            docker {
+                imageName = 'demo:local'
+                platform = ['linux/amd64', 'linux/arm/../../bad']
+                sbom = true
+            }
+            """.trimIndent(),
+        )
+        val failure = gradleRunner("dockerPush", "-PcontainerEngine=podman").buildAndFail()
+        assertTrue(failure.output.contains("os/arch/variant"), failure.output)
+        assertNull(failure.task(":dockerPrepare"))
+        assertFalse(projectDir.resolve("build/docker").exists())
     }
 }

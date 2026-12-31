@@ -15,6 +15,7 @@
  */
 package com.corevaultsolutions.gradle.docker
 
+import groovy.json.JsonSlurper
 import org.junit.jupiter.api.AfterEach
 import java.util.UUID
 
@@ -23,10 +24,13 @@ abstract class AbstractContainerTest(private val engine: String) : AbstractPlugi
     protected val testId = "gradle-$engine-${UUID.randomUUID()}"
     protected val alpine = if (engine == "podman") "docker.io/library/alpine:3.22" else "alpine:3.22"
     private val images = mutableSetOf<String>()
+    private val manifests = mutableSetOf<String>()
     private val containers = mutableSetOf<String>()
     private val networks = mutableSetOf<String>()
 
     protected fun image(reference: String = testId): String = reference.also { images.add(it) }
+
+    protected fun manifest(reference: String): String = reference.also { manifests.add(it) }
 
     protected fun container(): String = testId.also { containers.add(it) }
 
@@ -64,6 +68,29 @@ abstract class AbstractContainerTest(private val engine: String) : AbstractPlugi
 
     protected fun manifestDigest(registry: String, tag: String): String {
         // Fetch the manifest by tag and hash the bytes independently of the engine's reported digest.
+        fetchManifest(registry, tag)
+        return "sha256:" + cli("exec", testId, "sha256sum", "/tmp/manifest").substringBefore(' ')
+    }
+
+    protected fun registryManifest(registry: String, reference: String): Map<*, *> {
+        fetchManifest(registry, reference)
+        return JsonSlurper().parseText(cli("exec", testId, "cat", "/tmp/manifest")) as Map<*, *>
+    }
+
+    protected fun registryBlob(registry: String, digest: String): Map<*, *> {
+        val body = cli("exec", testId, "wget", "-qO-", "http://$registry/v2/$testId/blobs/$digest")
+        return JsonSlurper().parseText(body) as Map<*, *>
+    }
+
+    protected fun Map<*, *>.descriptors(key: String): List<Map<*, *>> =
+        (get(key) as List<*>).map { it as Map<*, *> }
+
+    protected fun Map<*, *>.platform(): String {
+        val target = get("platform") as Map<*, *>
+        return "${target["os"]}/${target["architecture"]}"
+    }
+
+    private fun fetchManifest(registry: String, tag: String) {
         val formats = listOf(
             "application/vnd.oci.image.manifest.v1+json",
             "application/vnd.oci.image.index.v1+json",
@@ -75,7 +102,6 @@ abstract class AbstractContainerTest(private val engine: String) : AbstractPlugi
             "--header", "Accept: ${formats.joinToString(", ")}",
             "http://$registry/v2/$testId/manifests/$tag",
         )
-        return "sha256:" + cli("exec", testId, "sha256sum", "/tmp/manifest").substringBefore(' ')
     }
 
     @AfterEach
@@ -92,6 +118,11 @@ abstract class AbstractContainerTest(private val engine: String) : AbstractPlugi
         for (name in networks) {
             if (name in cli("network", "ls", "--format={{.Name}}").lines()) {
                 cli("network", "rm", name)
+            }
+        }
+        for (name in manifests) {
+            if (name in cli("image", "ls", "--format={{.Repository}}:{{.Tag}}").lines()) {
+                cli("manifest", "rm", name)
             }
         }
         for (tag in images) {

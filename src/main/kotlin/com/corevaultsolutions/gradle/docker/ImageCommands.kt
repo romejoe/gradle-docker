@@ -23,6 +23,7 @@ import org.gradle.api.GradleException
 import java.io.File
 
 private val LABEL_KEY_PATTERN = Regex("^[a-z0-9.-]+$")
+private val PODMAN_PLATFORM = Regex("[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9_.-]+)?")
 
 private fun validateBuildOptions(engine: ContainerEngine, ext: DockerExtension) {
     if (engine.isPodman) {
@@ -31,7 +32,6 @@ private fun validateBuildOptions(engine: ContainerEngine, ext: DockerExtension) 
             if (ext.load) add("load")
             if (ext.push) add("push")
             if (ext.builder != null) add("builder")
-            if (ext.sbom) add("sbom")
             if (ext.sbomGenerator != null) add("sbomGenerator")
             if (ext.provenanceMode != null) add("provenanceMode")
         }
@@ -41,12 +41,16 @@ private fun validateBuildOptions(engine: ContainerEngine, ext: DockerExtension) 
                     "or set -PcontainerEngine=docker.",
             )
         }
-        if (ext.platform.size > 1 || ext.platform.any { it.isBlank() || ',' in it }) {
-            throw GradleException(
-                "Podman builds support one platform. Set docker.platform to a single target such as linux/amd64 " +
-                    "or use Docker Buildx for multiple platforms.",
-            )
+        if (ext.platform.any { it.isBlank() || ',' in it }) {
+            throw GradleException("Set docker.platform to one target per entry, such as ['linux/amd64', 'linux/arm64'].")
         }
+        if (ext.platform.size > 1 && ext.platform.any { !PODMAN_PLATFORM.matches(it) }) {
+            throw GradleException("Use os/arch or os/arch/variant for each Podman manifest platform, such as linux/arm/v7.")
+        }
+        return
+    }
+    if (!ext.buildx && (ext.platform.size > 1 || ext.platform.any { ',' in it })) {
+        throw GradleException("Multi-platform Docker builds require buildx = true in docker { }.")
     }
     if ((ext.sbom || ext.provenanceMode != null) && !ext.buildx) {
         throw GradleException(
@@ -58,8 +62,9 @@ private fun validateBuildOptions(engine: ContainerEngine, ext: DockerExtension) 
 internal fun imageBuildCommand(
     engine: ContainerEngine,
     ext: DockerExtension,
-    imageName: String,
-    metadataFile: File?,
+    imageNames: List<String>,
+    metadataFile: File? = null,
+    sbomFile: File? = null,
 ): List<String> {
     validateBuildOptions(engine, ext)
     val cmdList = mutableListOf(engine.executable)
@@ -67,7 +72,12 @@ internal fun imageBuildCommand(
         appendBuildxArgs(cmdList, ext, forceBuildxPush = metadataFile != null)
     } else {
         cmdList.add("build")
-        if (engine.isPodman) ext.platform.singleOrNull()?.let { cmdList.addAll(listOf("--platform", it)) }
+        if (ext.platform.isNotEmpty()) {
+            cmdList.addAll(listOf("--platform", ext.platform.joinToString(",")))
+        }
+        if (sbomFile != null) {
+            cmdList.addAll(listOf("--sbom", "syft", "--sbom-output", sbomFile.absolutePath))
+        }
     }
     if (ext.noCache) cmdList.add("--no-cache")
     ext.target?.takeIf { it.isNotBlank() }?.let { cmdList.addAll(listOf("--target", it)) }
@@ -80,7 +90,11 @@ internal fun imageBuildCommand(
     }
     appendLabelArgs(cmdList, ext)
     if (ext.pull) cmdList.add("--pull")
-    cmdList.addAll(listOf("-t", imageName))
+    if (engine.isPodman && ext.platform.size > 1) {
+        cmdList.addAll(listOf("--manifest", imageNames.single()))
+    } else {
+        imageNames.distinct().forEach { cmdList.addAll(listOf("-t", it)) }
+    }
     val direct = ext.contextDir
     if (metadataFile != null) {
         val path = if (direct == null) metadataFile.name else metadataFile.absolutePath
@@ -139,46 +153,3 @@ private fun appendLabelArgs(cmdList: MutableList<String>, ext: DockerExtension) 
         cmdList.addAll(listOf("--label", "$key=$value"))
     }
 }
-
-internal fun pushedDigest(image: String, result: CommandOutput): String {
-    if (result.exitCode != 0 || result.stdout.isBlank() || result.stdout == "<no value>") {
-        val detail = result.stderr.ifBlank { "no repository digest returned" }
-        throw GradleException("Failed to extract digest for $image (exit ${result.exitCode}): $detail")
-    }
-    return result.stdout
-}
-
-private val PODMAN_DIGEST = Regex("sha256:[0-9a-f]{64}")
-
-internal fun podmanDigest(image: String, contents: String): String {
-    val digest = contents.trim()
-    if (!PODMAN_DIGEST.matches(digest)) {
-        throw GradleException("Podman did not write a valid SHA-256 digest for $image to --digestfile.")
-    }
-    return digest
-}
-
-internal fun renderImageMetadata(image: String, digest: String): String =
-    """{"containerimage.digest":"${jsonEscape(digest)}","image.name":"${jsonEscape(image)}"}"""
-
-private fun jsonEscape(value: String): String =
-    buildString {
-        value.forEach { char ->
-            when (char) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\b' -> append("\\b")
-                '\u000C' -> append("\\f")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else ->
-                    if (char < ' ') {
-                        append("\\u")
-                        append(char.code.toString(16).padStart(4, '0'))
-                    } else {
-                        append(char)
-                    }
-            }
-        }
-    }
