@@ -18,16 +18,19 @@ projects, but in the end it makes it easier to merge changes and maintain in the
 
 Testing
 -------
-Use the Gradle wrapper with an installed JDK 17 or newer. CI uses JDK 21 and
-the plugin targets Java 17. Set `JAVA_HOME` to your JDK if necessary. The
-wrapper no longer downloads JDKs. On Windows, use `.\gradlew.bat`.
+Use the Gradle wrapper with JDK 17 or 21. CI runs the wrapper on both and
+uses 21 for the [Gradle matrix](COMPATIBILITY.md) and live engines. Set
+`JAVA_HOME` to your installed JDK. On Windows, use `.\gradlew.bat`.
 
 | Command | Checks |
 | --- | --- |
-| `./gradlew build` | Compile, package, verify dependency locks, validate the plugins and run the engine-free suite |
+| `./gradlew build` | Compile, package, verify dependency locks and the JVM API, validate the plugins and run the engine-free suite |
+| `./gradlew checkKotlinAbi` | Compare public JVM signatures with the checked-in baseline |
+| `./gradlew test --tests '*DockerPublicationTests'` | Publish and consume Dockerfile ZIPs using a local file repository |
+| `./gradlew test --tests '*EngineExecutionTests.migration*'` | Exercise the migration guide's four build scripts on both recorded engines |
 | `./gradlew test` | Unit and TestKit coverage for Groovy and Kotlin builds, including configuration-cache reuse |
 | `./gradlew test --tests '*ContainerEngineTests' --tests '*EngineExecutionTests'` | Engine selection and recorded CLI arguments across all three plugins |
-| `./gradlew test -PtestGradleVersion=9.5.1` | Run TestKit consumer builds with a chosen Gradle version |
+| `./gradlew test -PtestGradleVersion=9.9.4` | Run TestKit consumer builds with a chosen Gradle version |
 | `./gradlew dockerTest` | Exercise Docker, Buildx multi-platform pushes, attestations and Compose |
 | `./gradlew podmanTest` | Exercise rootless Podman, manifest pushes, local SBOM support and Compose |
 
@@ -77,6 +80,41 @@ working directories and exit handling without installing Docker or Podman.
 Use `AbstractDockerTest` for Docker and `@Tag("podman")` with
 `AbstractContainerTest("podman")` for Podman. Each live suite must fail
 when its engine is missing, including when `CI=true`.
+
+Compatibility checks
+--------------------
+The [1.x contract](readme.md#what-stays-stable-in-1x) covers the build DSL,
+task names, publishing and common push metadata. Use public Gradle APIs.
+Keep implementation helpers Kotlin `internal` when they are outside that
+contract.
+
+The [Kotlin ABI check](https://kotlinlang.org/docs/gradle-binary-compatibility-validation.html)
+runs during `check` and `build`. Inspect any differences against
+[`api/gradle-docker.api`](api/gradle-docker.api). For an intentional API
+addition, run `./gradlew updateKotlinAbi`, review the generated diff and
+include it with the code. Run `./gradlew check` in a separate invocation.
+Avoid editing the dump manually or refreshing it to silence a breaking change.
+
+JVM signatures cannot verify DSL syntax or artifact contents. The tests read
+the four labelled build scripts and their Dockerfiles from
+[MIGRATION.md](MIGRATION.md). Keep the script labels when updating the guide.
+`DockerPublicationTests` publishes into a temporary file repository, checks
+the ZIP and dependencies, then resolves transitive image versions from
+Gradle metadata and Maven POMs independently.
+
+For a new Gradle target, run the wrapper with `-PtestGradleVersion=<version>`
+on the `test` task. Use the target Gradle distribution to run
+`gradle compileKotlin compileTestKotlin checkKotlinAbi validatePlugins -x verifyLocks`.
+Verify locks with the wrapper. Update the [workflow](.github/workflows/ci.yml)
+and [matrix](COMPATIBILITY.md) together, recording the actual runtime,
+engine and Compose provider for each live check.
+
+When comparing JDKs, inspect both the launcher and daemon JVM in
+`./gradlew --version`. A user-level `org.gradle.java.home` can override
+`JAVA_HOME`. Pass `"-Dorg.gradle.java.home=$JAVA_HOME"` to the wrapper
+for that invocation (`"-Dorg.gradle.java.home=$env:JAVA_HOME"` in
+PowerShell). For a forked TestKit run, check `javaVersion` in the daemon
+log under `build/tmp/test/work/.gradle-test-kit/test-kit-daemon/<version>/`.
 
 
 Documentation

@@ -5,9 +5,12 @@ command line and switch between Docker and Podman without rewriting its build.
 Keep the three existing plugins in one Kotlin module and share the code that
 selects the build context and invokes the container engine.
 
-This plan starts from **0.41.0**. The versions below are proposed milestones.
-The examples show planned configuration. See the [README](readme.md) for the
-features available today.
+This plan starts from **0.41.0**. The work through the 0.46.0 milestone is
+implemented on this branch. **1.0.0 is in development.** See the
+[1.x API contract](readme.md#what-stays-stable-in-1x),
+[compatibility matrix](COMPATIBILITY.md) and [migration guide](MIGRATION.md).
+The milestones below describe development scope. Release versions come from
+Git tags.
 
 | Milestone | Outcome |
 | --- | --- |
@@ -51,7 +54,7 @@ Use Gradle's project directory to keep the context consistent when developers
 launch the same task from a subdirectory, the repository root or an IDE.
 
 ```groovy
-// Proposed build.gradle for a Java project named app
+// build.gradle for a Java project named app
 version = '1.0.0'
 
 docker {

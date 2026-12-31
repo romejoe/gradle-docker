@@ -22,6 +22,9 @@ java {
 }
 
 kotlin {
+    abiValidation {
+        enabled.set(true)
+    }
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
         // Gradle 9.5's API requires a newer compiler. Keep metadata readable by Gradle 8.14.
@@ -108,6 +111,10 @@ tasks.withType(Test).configureEach {
     // GradleRunner.withDebug(true) runs TestKit builds in-process, so the test JVM must open
     // java.lang.invoke for the configuration-cache lambda (de)serialization that real daemons do.
     jvmArgs '--add-opens=java.base/java.lang.invoke=ALL-UNNAMED'
+}
+
+tasks.named('processTestResources') {
+    from('MIGRATION.md')
 }
 
 tasks.named('test', Test) {

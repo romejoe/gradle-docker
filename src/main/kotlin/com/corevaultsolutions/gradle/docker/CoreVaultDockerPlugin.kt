@@ -23,9 +23,9 @@ import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.Task
-import org.gradle.api.internal.attributes.AttributesFactory
+import org.gradle.api.attributes.Usage
+import org.gradle.api.component.SoftwareComponentFactory
 import org.gradle.api.logging.LogLevel
-import org.gradle.api.model.ObjectFactory
 import org.gradle.api.tasks.Copy
 import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.TaskProvider
@@ -36,8 +36,7 @@ import java.util.concurrent.Callable
 import javax.inject.Inject
 
 class CoreVaultDockerPlugin @Inject constructor(
-    private val objectFactory: ObjectFactory,
-    private val attributesFactory: AttributesFactory,
+    private val components: SoftwareComponentFactory,
 ) : Plugin<Project> {
     private data class DockerTaskProviders(
         val clean: TaskProvider<Delete>,
@@ -64,19 +63,12 @@ class CoreVaultDockerPlugin @Inject constructor(
 
     override fun apply(project: Project) {
         val ext = project.extensions.create("docker", DockerExtension::class.java, project)
-        ensureDockerConfiguration(project)
         val tasks = registerDockerTasks(project)
         registerDockerComponent(project, tasks.dockerfileZip)
 
         // The generated tag and push task names depend on the final project version and DSL tags.
         project.afterEvaluate {
             configureDockerTasks(project, ext, tasks)
-        }
-    }
-
-    private fun ensureDockerConfiguration(project: Project) {
-        if (project.configurations.findByName("docker") == null) {
-            project.configurations.create("docker")
         }
     }
 
@@ -132,16 +124,19 @@ class CoreVaultDockerPlugin @Inject constructor(
         project: Project,
         dockerfileZip: TaskProvider<Zip>,
     ) {
-        val dockerConfiguration = project.configurations.named("docker")
-        val dockerArtifact = project.artifacts.add("docker", dockerfileZip)
-        project.components.add(
-            DockerComponent(
-                dockerArtifact,
-                dockerConfiguration.get().allDependencies,
-                objectFactory,
-                attributesFactory,
-            ),
-        )
+        val docker = project.configurations.maybeCreate("docker")
+        val archive = project.artifacts.add(docker.name, dockerfileZip)
+        // Keep the publication's usage off the configuration that Compose resolves. Publish
+        // only the Dockerfile ZIP, even if the build attaches other artifacts to "docker".
+        val runtime = docker.outgoing.variants.create("runtime") { variant ->
+            variant.attributes.attribute(Usage.USAGE_ATTRIBUTE, project.objects.named(Usage::class.java, Usage.JAVA_RUNTIME))
+            variant.artifact(archive)
+        }
+        val component = components.adhoc("docker")
+        component.addVariantsFromConfiguration(docker) { details ->
+            if (details.configurationVariant == runtime) details.mapToMavenScope("runtime") else details.skip()
+        }
+        project.components.add(component)
     }
 
     private fun configureDockerTasks(

@@ -14,7 +14,11 @@ permissions:
 
 jobs:
   build:
-    name: Build & check (wrapper Gradle)
+    name: Build & check (wrapper Gradle, JDK ${{ matrix.java }})
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,9 +29,9 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: ${{ matrix.java }}
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build, verify locks and run the engine-free tests
+      - name: Build, verify locks and public API, and run the engine-free tests
         run: ./gradlew build --stacktrace
 
   docker:
@@ -100,12 +104,12 @@ jobs:
           test ! -e "$RUNNER_TEMP/docker-invoked"
 
   cross-gradle-compile:
-    name: Compile against Gradle ${{ matrix.gradle }}
+    name: Test and compile against Gradle ${{ matrix.gradle }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        gradle: ['8.14.5', '9.0.0', '9.1.0', '9.5.1']
+        gradle: ['8.14', '8.14.5', '9.0.0', '9.1.0', '9.5.1', '9.9.4']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -121,5 +125,5 @@ jobs:
       # Build with the committed wrapper and exercise the plugin in the target Gradle runtime.
       - name: Run TestKit consumer builds
         run: ./gradlew test -PtestGradleVersion=${{ matrix.gradle }} --stacktrace
-      - name: Compile and validate plugins against the target Gradle API
-        run: gradle compileKotlin compileTestKotlin validatePlugins -x verifyLocks --stacktrace
+      - name: Compile and verify the public API and plugins against the target Gradle API
+        run: gradle compileKotlin compileTestKotlin checkKotlinAbi validatePlugins -x verifyLocks --stacktrace

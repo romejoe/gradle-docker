@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import kotlin.system.exitProcess
@@ -130,6 +131,33 @@ class EngineExecutionTests : AbstractPluginTest() {
             assertEquals(directory.canonicalFile, File(parts.first()).canonicalFile)
             parts.drop(1)
         }
+
+    @ParameterizedTest
+    @CsvSource("staged,build.gradle", "staged,build.gradle.kts", "direct,build.gradle", "direct,build.gradle.kts")
+    fun `migration guide builds and tags the Java archive with both engines`(mode: String, script: String) {
+        val guide = checkNotNull(javaClass.getResource("/MIGRATION.md")).readText().replace("\r\n", "\n")
+        val example = guide.substringAfter("// $script ($mode)\n", "")
+        val direct = mode == "direct"
+        file("settings.gradle").writeText("rootProject.name = 'app'")
+        file("src/main/resources/message.txt").writeText("example")
+        file(script).writeText(example.substringBefore("```"))
+        val dockerfile = example.substringAfter("```dockerfile\n", "").substringBefore("```")
+        file("Dockerfile").writeText(dockerfile)
+        if (direct) file(".dockerignore").writeText(example.substringAfter("```text\n", "").substringBefore("```"))
+
+        for (engine in listOf("docker", "podman")) {
+            val result = gradleRunner("dockerTagRc", "--offline", "-PcontainerEngine=${recorder(engine)}").build()
+            assertEquals(TaskOutcome.SUCCESS, result.task(":dockerTagRc")?.outcome)
+            if (direct) assertNull(result.task(":dockerPrepare"))
+            val context = if (direct) projectDir else file("build/docker")
+            val source = dockerfile.substringAfter("COPY ").substringBefore(' ')
+            assertTrue(context.resolve(source).isFile, "Missing $source in $context")
+            val (build, tag) = calls(context).takeLast(2)
+            assertEquals(listOf(engine, "build"), build.take(2))
+            assertEquals(if (direct) projectDir.absolutePath else ".", build.last())
+            assertEquals(listOf(engine, "tag", "localhost/example/app:local", "localhost/example/app:rc"), tag)
+        }
+    }
 
     @Test
     fun `classic Docker push uses the selected engine for every step including digest inspection on cache reuse`() {

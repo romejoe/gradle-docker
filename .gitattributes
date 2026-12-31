@@ -1,0 +1,2 @@
+# Kotlin's ABI checker compares the generated dump including its final blank line.
+api/*.api text eol=lf whitespace=-blank-at-eof

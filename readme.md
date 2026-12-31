@@ -21,9 +21,34 @@ This repository provides three Gradle plugins for Docker and Podman.
   It can also generate a Compose file from a template and resolved dependencies.
 - `com.corevaultsolutions.docker-run` starts, inspects, stops and removes a named container.
 
-The plugins are compatible with Gradle 8.14+ and Gradle 9.x and are compatible
-with the Gradle configuration cache. See the [roadmap](ROADMAP.md) for planned
-features and the [contribution guide](CONTRIBUTING.md) for build and test commands.
+**1.0.0 is in development.** Start with the [migration guide](MIGRATION.md)
+for complete Groovy and Kotlin builds. Check the [compatibility matrix](COMPATIBILITY.md)
+for tested Gradle, Java, Docker, Podman and Compose combinations. The plugin
+targets Java 17 and supports Gradle's configuration cache.
+
+What stays stable in 1.x
+------------------------
+
+The public build interface includes the three plugin IDs above, the
+`docker`, `dockerRun` and `dockerCompose` blocks, their documented properties
+and methods, the `containerEngine` Gradle property and the [task names](#tasks).
+Staging and Docker remain the defaults. The `docker` dependency configuration,
+`components.docker`, the Dockerfile ZIP and the two common
+[push metadata fields](#push-metadata) are also part of this contract.
+During 1.x, additions to this interface will preserve existing builds.
+We will document replacements for deprecated features in the
+[migration guide](MIGRATION.md) and reserve breaking changes for a major release.
+
+For convention plugins, configure `DockerExtension`, `DockerRunExtension` and
+`DockerComposeExtension` in `com.corevaultsolutions.gradle.docker`. Apply plugins
+by ID and let Gradle create the plugin and task instances. Use Gradle's
+`SoftwareComponent` API for publications. Internal command builders, concrete
+execution classes, task graph optimizations, CLI output and engine-specific
+metadata can change between releases.
+
+The build checks [public JVM signatures](api/gradle-docker.api) and runs the
+migration examples in both DSLs. See the [contribution guide](CONTRIBUTING.md)
+for verification commands and the [roadmap](ROADMAP.md) for release goals.
 
 Choosing a container engine
 ---------------------------
@@ -84,7 +109,7 @@ for the differences between Buildx attestations and local Podman reports.
 Docker Plugin
 -------------
 
-Apply the plugin using standard gradle convention:
+Apply the plugin in `build.gradle` with your chosen version.
 
 ````gradle
 plugins {
@@ -255,8 +280,6 @@ standalone `docker` task uses `load = true`.
 
 ### Multi-platform builds
 
-**New in 0.46.0 (in development)**
-
 Set the project version and run `./gradlew dockerPush` to publish both
 `:1.2.3` and `:rc` for Linux on amd64 and arm64. Choose a Buildx builder
 that can push multi-platform images to your registry.
@@ -377,7 +400,7 @@ docker {
     imageName = 'hub.docker.com/username/my-app:version'
     tags = ['latest', 'release']
     tag 'myRegistry', 'my.registry.com/username/my-app:version'
-    dockerfile project.file('Dockerfile')
+    dockerfile = project.file('Dockerfile')
     files tasks.distTar.outputs, 'file1.txt', 'file2.txt'
     buildArgs = [BUILD_VERSION: 'version']
     labels['maintainer'] = 'team@example.com'
@@ -391,7 +414,8 @@ docker {
 > property assignment. `name '...'` → `imageName = '...'`, `tags 'a', 'b'` →
 > `tags = ['a', 'b']`, `pull true` → `pull = true`, `labels(['k': 'v'])` →
 > `labels['k'] = 'v'`, `buildArgs([...])` → `buildArgs = [...]`. The `tag`,
-> `files`, and `dockerfile` settings are unchanged.
+> `files`, and `dockerfile` settings remain available. See the
+> [migration guide](MIGRATION.md#coming-from-palantir) for both DSLs.
 
 Managing Docker image dependencies
 ----------------------------------
@@ -402,26 +426,31 @@ are mutually compatible.
 
 ### Specifying and publishing dependencies on Docker images
 
-The `docker` plugin adds a `docker` Gradle component and a `docker` Gradle
-configuration that can be used to specify and publish dependencies on other
-Docker containers.
+The `docker` configuration declares dependencies on other image modules.
+Publishing `components.docker` produces a ZIP of the selected Dockerfile
+or Containerfile and records those dependencies with Maven runtime scope
+and Gradle usage `java-runtime`. It does not build or push an image.
 
 ```gradle
 plugins {
     id 'maven-publish'
-    id 'com.corevaultsolutions.docker'
+    id 'com.corevaultsolutions.docker' version '<version>'
 }
+
+group = 'org.example'
+version = '1.2.3'
+docker { imageName = 'registry.example.com/team/app:local' }
 
 dependencies {
     docker 'foogroup:barmodule:0.1.2'
-    docker project(":someSubProject")
+    // For a published subproject, use docker project(':someSubProject')
 }
 
 publishing {
     publications {
         dockerPublication(MavenPublication) {
             from components.docker
-            artifactId project.name + "-docker"
+            artifactId = project.name + "-docker"
         }
     }
 }
@@ -442,7 +471,7 @@ plugins {
 }
 
 dependencies {
-    docker 'othergroup:otherservice:0.1.2'
+    docker 'mygroup:myservice:0.1.2'
 }
 
 dockerCompose {
@@ -480,11 +509,10 @@ podman compose version
 ./gradlew -PcontainerEngine=podman dockerComposeDown
 ```
 
-> **Execution order:** `dockerComposeUp`/`dockerComposeDown` operate directly on
-> `dockerComposeFile` and are intentionally **not** wired to depend on
-> `generateDockerCompose` — this lets you bring up an existing, hand-written
-> compose file. When using the template workflow, run `generateDockerCompose`
-> first, e.g. `./gradlew generateDockerCompose dockerComposeUp`.
+`dockerComposeUp` and `dockerComposeDown` operate directly on
+`dockerComposeFile`, including a hand-written file. For a template workflow,
+run `./gradlew generateDockerCompose` in a separate invocation before
+`./gradlew dockerComposeUp`, or [declare the task dependency](MIGRATION.md#order-tasks-that-share-an-image-or-compose-file).
 
 Docker Run Plugin
 -----------------
@@ -496,7 +524,9 @@ plugins {
 ```
 
 Use the `dockerRun` block to configure the container. Fully qualified image
-names work without a short-name lookup.
+names work without a short-name lookup. For a locally built image,
+[wire the build or tag task](MIGRATION.md#order-tasks-that-share-an-image-or-compose-file)
+before running the container.
 
 ```gradle
 dockerRun {
@@ -534,26 +564,30 @@ removal tolerate an absent container. Connection errors fail the task.
 Tasks
 -----
 
- * **Docker**
-   * `docker`: build a docker image with the specified name and Dockerfile
-   * `dockerTag`: tag the docker image with all specified tags
-   * `dockerTag<tag>`: tag the docker image with `<tag>`
-   * `dockerPush`: push all generated tags, including the project version
-   * `dockerPush<tag>`: push the `<tag>` docker image to a docker repository
-   * `dockerTagsPush`: push all tagged docker images to a docker repository
-   * `dockerPrepare`: copy selected inputs and the Dockerfile to the staging directory (staged mode only)
-   * `dockerClean`: remove the staging directory (staged mode only)
-   * `dockerfileZip`: build a ZIP file containing the configured Dockerfile
- * **Docker Compose**
-   * `generateDockerCompose`: populate a docker-compose template with image versions
-   * `dockerComposeUp`: bring up services defined in `dockerComposeFile` (detached)
-   * `dockerComposeDown`: stop services defined in `dockerComposeFile`
- * **Docker Run**
-   * `dockerRun`: run the specified image with the specified name
-   * `dockerStop`: stop the running container
-   * `dockerRunStatus`: report the run status of the container
-   * `dockerNetworkModeStatus`: report the container's network mode
-   * `dockerRemoveContainer`: remove the container
+The same task names work with Docker and Podman. The plugin creates a pair
+of tasks for each tag after project evaluation. For example, `rc` gives
+`dockerTagRc` and `dockerPushRc`. For a named destination, the suffix comes
+from the first argument to `tag`. Use `./gradlew tasks --all` to see the names
+in your project.
+
+| Plugin | Task | Effect |
+| --- | --- | --- |
+| Image | `docker` | Build the image named by `imageName` |
+| Image | `dockerTag` | Apply all generated tags locally, including the project version |
+| Image | `dockerTag<tag>` | Apply one tag locally |
+| Image | `dockerPush`, `dockerTagsPush` | Publish all generated tags, including the project version |
+| Image | `dockerPush<tag>` | Publish one tag and write its [metadata](#push-metadata) |
+| Image | `dockerPrepare` | Stage the build file and selected inputs in staged mode |
+| Image | `dockerClean` | Remove the staging directory in staged mode |
+| Image | `dockerfileZip` | Package the selected Dockerfile or Containerfile without invoking the engine |
+| Compose | `generateDockerCompose` | Fill the template with resolved image versions and extra tokens |
+| Compose | `dockerComposeUp` | Start services from `dockerComposeFile` in detached mode |
+| Compose | `dockerComposeDown` | Tear down the services from `dockerComposeFile` |
+| Run | `dockerRun` | Start the named container and check its status |
+| Run | `dockerStop` | Stop the named container |
+| Run | `dockerRunStatus` | Report whether the container is running |
+| Run | `dockerNetworkModeStatus` | Report the container's network mode |
+| Run | `dockerRemoveContainer` | Remove the named container |
 
 License
 -------
